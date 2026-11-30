@@ -7,8 +7,8 @@ $action = $_GET['action'] ?? '';
 $id_usuario_sesion = $_SESSION['id_usuario'] ?? 0;
 
 // 1. OBTENER INFORMACIÓN DEL EMPLEADO Y SUCURSAL
-$id_sucursal_user = 0;
-if ($id_usuario_sesion > 0) {
+$id_sucursal_user = (int)($_SESSION['id_sucursal'] ?? 0);
+if ($id_sucursal_user === 0 && $id_usuario_sesion > 0) {
     $sql_info = "SELECT es.id_sucursal FROM empleado_usuario eu
                  INNER JOIN empleado_sucursal es ON eu.id_empleado = es.id_empleado
                  WHERE eu.id_usuario = ? AND es.estado = 'activo' LIMIT 1";
@@ -17,8 +17,11 @@ if ($id_usuario_sesion > 0) {
     $stmt_info->execute();
     $res_info = $stmt_info->get_result()->fetch_assoc();
     if ($res_info) {
-        $id_sucursal_user = $res_info['id_sucursal'];
+        $id_sucursal_user = (int)$res_info['id_sucursal'];
     }
+}
+if ($id_sucursal_user === 0) {
+    $id_sucursal_user = 1;
 }
 
 // 2. PROCESAMIENTO DE ACCIONES
@@ -217,8 +220,17 @@ switch ($action) {
                 }
             }
 
+            require_once("../../services/Taller/MotorAsignacionService.php");
+            $motor = new MotorAsignacionService($conexion);
+            $usuarioMotor = $id_usuario_sesion > 0 ? (int)$id_usuario_sesion : 1;
+            $resAuto = $motor->asignarOrdenCompleta($id_orden, $usuarioMotor, true, false);
+
             $conexion->commit();
-            echo json_encode(['success' => true, 'id_orden' => $id_orden]);
+            echo json_encode([
+                'success' => true,
+                'id_orden' => $id_orden,
+                'asignacion_auto' => $resAuto,
+            ]);
 
         } catch (Exception $e) {
             $conexion->rollback();
@@ -232,10 +244,10 @@ switch ($action) {
                     v.placa, m.nombre as marca, v.modelo,
                     IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) as cliente_nombre,
                     e.nombre as nombre_proceso,
-                    (SELECT COUNT(*) FROM orden_servicio WHERE id_orden = o.id_orden) as total_servicios,
-                    (SELECT COUNT(*) FROM orden_repuesto WHERE id_orden = o.id_orden) as total_repuestos,
-                    (SELECT COUNT(*) FROM asignacion_orden ao JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion WHERE ao.id_orden = o.id_orden AND ap.estado_asignacion = 'Completado') as servicios_listos,
-                    (SELECT per.nombre FROM asignacion_orden ao JOIN detalle_asignacion_p dap ON ao.id_asignacion = dap.id_asignacion JOIN empleado emp ON dap.id_empleado = emp.id_empleado JOIN persona per ON emp.id_persona = per.id_persona WHERE ao.id_orden = o.id_orden LIMIT 1) as tecnico_principal
+                    (SELECT COUNT(*) FROM orden_servicio WHERE id_orden = o.id_orden AND estado = 'activo') as total_servicios,
+                    (SELECT COUNT(*) FROM orden_repuesto WHERE id_orden = o.id_orden AND estado = 'activo') as total_repuestos,
+                    (SELECT COUNT(*) FROM asignacion_orden ao JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion WHERE ao.id_orden = o.id_orden AND ap.estado_asignacion = 'Completado' AND ap.estado = 'activo') as servicios_listos,
+                    (SELECT GROUP_CONCAT(DISTINCT per.nombre SEPARATOR ', ') FROM asignacion_orden ao JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion JOIN detalle_asignacion_p dap ON ao.id_asignacion = dap.id_asignacion JOIN empleado emp ON dap.id_empleado = emp.id_empleado JOIN persona per ON emp.id_persona = per.id_persona WHERE ao.id_orden = o.id_orden AND ap.estado = 'activo' AND dap.estado = 'activo') as tecnico_principal
                 FROM orden o
                 INNER JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
                 INNER JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo

@@ -184,8 +184,21 @@ function guardar($conexion) {
         $insertarCategoria('ext', $items_ext, 'Exterior');
         $insertarCategoria('mot', $items_mot, 'Motor');
 
+        $resAuto = null;
+        if ($id_orden_previa > 0) {
+            require_once("../../services/Taller/MotorAsignacionService.php");
+            $motor = new MotorAsignacionService($conexion);
+            $resAuto = $motor->asignarOrdenCompleta($id_orden_previa, (int)$usuario_creacion, true, false);
+            if ($resAuto['asignados'] > 0) {
+                $msg .= " Asignación automática: {$resAuto['asignados']} servicio(s) asignado(s).";
+            }
+            if ($resAuto['en_cola'] > 0) {
+                $msg .= " En cola: {$resAuto['en_cola']} servicio(s).";
+            }
+        }
+
         $conexion->commit();
-        echo json_encode(['success' => true, 'message' => $msg]);
+        echo json_encode(['success' => true, 'message' => $msg, 'asignacion_auto' => $resAuto]);
     } catch (Exception $e) {
         $conexion->rollback();
         echo json_encode(['success' => false, 'message' => $e->getMessage()]);

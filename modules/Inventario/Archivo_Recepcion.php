@@ -191,6 +191,7 @@ function guardar_recepcion($conexion) {
         $stmt_inv = $conexion->prepare("INSERT INTO inventario (id_articulo, id_gondola, cantidad, estado) VALUES (?, 1, ?, 'activo') ON DUPLICATE KEY UPDATE cantidad = cantidad + ?");
         $stmt_mov = $conexion->prepare("INSERT INTO movimiento_inventario_almacen (id_compra, id_gondola, id_tipo_movimiento, fecha_movimiento, estado) VALUES (?, ?, 1, NOW(), 'activo')");
 
+        $articulosRecibidos = [];
         foreach ($data['items'] as $item) {
             $id_art = (int)$item['id_articulo'];
             $cant  = (int)$item['cantidad'];
@@ -207,10 +208,34 @@ function guardar_recepcion($conexion) {
             
             $stmt_mov->bind_param("ii", $id_compra, $id_gondola_recibo);
             $stmt_mov->execute();
+
+            $idAlmItem = !empty($item['id_almacen']) ? (int)$item['id_almacen'] : $id_alm_header;
+            $articulosRecibidos[$idAlmItem][] = $id_art;
+        }
+
+        require_once("../../services/Taller/MotorAsignacionService.php");
+        $motor = new MotorAsignacionService($conexion);
+        $ordenesReactivadas = [];
+        $stmtSucAlm = $conexion->prepare("SELECT id_sucursal FROM almacen WHERE id_almacen = ? LIMIT 1");
+        foreach ($articulosRecibidos as $idAlm => $idsArts) {
+            $stmtSucAlm->bind_param("i", $idAlm);
+            $stmtSucAlm->execute();
+            $rowSuc = $stmtSucAlm->get_result()->fetch_assoc();
+            $idSucDestino = (int)($rowSuc['id_sucursal'] ?? ($_SESSION['id_sucursal'] ?? 1));
+            $promovidas = $motor->procesarLlegadaRepuestos($idSucDestino, $idsArts, false);
+            $ordenesReactivadas = array_merge($ordenesReactivadas, $promovidas);
         }
 
         $conexion->commit();
-        echo json_encode(['success' => true, 'message' => '¡Recepción guardada con éxito por el empleado seleccionado!']);
+        $msgRec = '¡Recepción guardada con éxito por el empleado seleccionado!';
+        if (!empty($ordenesReactivadas)) {
+            $msgRec .= ' Se promovieron ' . count($ordenesReactivadas) . " asignación(es) en espera a 'Listo_Reanudar' (Prioridad Urgente).";
+        }
+        echo json_encode([
+            'success' => true,
+            'message' => $msgRec,
+            'ordenes_listas_reanudar' => $ordenesReactivadas,
+        ]);
 
     } catch (Exception $e) {
         $conexion->rollback();

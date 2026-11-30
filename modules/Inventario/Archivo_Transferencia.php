@@ -127,8 +127,15 @@ switch ($action) {
         // 3. Finalizar
         $conexion->query("UPDATE Transferencia SET estado = 'completado', fecha_recepcion = CURRENT_TIMESTAMP WHERE id_transferencia = $id_trans");
 
+        require_once("../../services/Taller/MotorAsignacionService.php");
+        $motor = new MotorAsignacionService($conexion);
+        $ordenesReactivadas = $motor->procesarLlegadaRepuestos((int)$id_dest, [(int)$id_art], false);
+
         $conexion->commit();
-        echo json_encode(['success' => true]);
+        echo json_encode([
+            'success' => true,
+            'ordenes_listas_reanudar' => $ordenesReactivadas,
+        ]);
     } catch (Exception $e) {
         $conexion->rollback();
         echo json_encode(['success' => false, 'message' => $e->getMessage()]);

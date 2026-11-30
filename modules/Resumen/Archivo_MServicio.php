@@ -42,12 +42,16 @@ switch ($action) {
                     ts.nombre as servicio, 
                     -- Intentamos obtener el nombre del mecánico de dos fuentes posibles
                     IFNULL(
-                        (SELECT CONCAT(per2.nombre, ' ', per2.apellido_p)
+                        (SELECT GROUP_CONCAT(DISTINCT CONCAT(per2.nombre, ' ', IFNULL(per2.apellido_p, '')) SEPARATOR ', ')
                          FROM asignacion_orden ao2
                          JOIN asignacion_personal ap2 ON ao2.id_asignacion = ap2.id_asignacion
-                         JOIN empleado e2 ON ap2.id_empleado = e2.id_empleado
+                         JOIN detalle_asignacion_p dap2 ON ap2.id_asignacion = dap2.id_asignacion
+                         JOIN empleado e2 ON dap2.id_empleado = e2.id_empleado
                          JOIN Persona per2 ON e2.id_persona = per2.id_persona
-                         WHERE ao2.id_orden = o.id_orden LIMIT 1),
+                         WHERE ao2.id_orden = o.id_orden
+                           AND ap2.id_tipo_servicio = os.id_tipo_servicio
+                           AND ap2.estado != 'eliminado'
+                           AND dap2.estado = 'activo'),
                         '<span class=\"text-muted\">Sin asignar</span>'
                     ) as mecanico, 
                     DATE_FORMAT(o.fecha_creacion, '%d/%m/%Y') as fecha, 

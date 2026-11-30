@@ -60,11 +60,12 @@ $sqlTabla = "SELECT o.id_orden,
                     CONCAT(m.nombre, ' ', v.modelo) AS marca_modelo, 
                     v.placa,
                     IFNULL((SELECT e.nombre FROM orden_estado oe JOIN estado e ON oe.id_estado = e.id_estado WHERE oe.id_orden = o.id_orden ORDER BY oe.sec_orden_estado DESC LIMIT 1), 'Ingresado') AS estado_actual,
-                    IFNULL((SELECT p_emp.nombre FROM asignacion_orden ao 
+                    IFNULL((SELECT GROUP_CONCAT(DISTINCT p_emp.nombre SEPARATOR ', ') FROM asignacion_orden ao 
                             JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion 
-                            JOIN empleado e ON ap.id_empleado = e.id_empleado 
+                            JOIN detalle_asignacion_p dap ON ap.id_asignacion = dap.id_asignacion 
+                            JOIN empleado e ON dap.id_empleado = e.id_empleado 
                             JOIN persona p_emp ON e.id_persona = p_emp.id_persona 
-                            WHERE ao.id_orden = o.id_orden LIMIT 1), 'Sin asignar') AS mecanico
+                            WHERE ao.id_orden = o.id_orden AND ap.estado != 'eliminado' AND dap.estado = 'activo'), 'Sin asignar') AS mecanico
              FROM orden o
              JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
              JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
@@ -150,9 +151,10 @@ if ($mostrarMisTrabajos) {
                        JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
                        JOIN marca m ON v.id_marca = m.id_marca
                        WHERE eu.id_usuario = '$id_usuario_sesion'
-                         AND ap.estado_asignacion IN ('Pendiente', 'En Curso')
+                         AND ap.estado_asignacion IN ('Listo_Reanudar', 'En Curso', 'Pausado_Corta', 'Pendiente', 'Pausado_Prolongada')
                          AND ap.estado = 'activo'
-                       ORDER BY ap.fecha_asignacion ASC, ap.hora_asignacion ASC LIMIT 20";
+                         AND dap.estado = 'activo'
+                       ORDER BY FIELD(ap.estado_asignacion, 'Listo_Reanudar', 'En Curso', 'Pausado_Corta', 'Pendiente', 'Pausado_Prolongada'), ap.fecha_asignacion ASC, ap.hora_asignacion ASC LIMIT 20";
     $resMisTrabajos = $conexion->query($sqlMisTrabajos);
     $mis_trabajos = $resMisTrabajos ? $resMisTrabajos->fetch_all(MYSQLI_ASSOC) : [];
 }

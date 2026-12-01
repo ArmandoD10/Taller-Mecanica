@@ -1,5 +1,6 @@
 <?php
 include("../../controller/conexion.php");
+require_once("../../controller/log_auditoria.php");
 require_once("../../services/Taller/MotorAsignacionService.php");
 
 header('Content-Type: application/json');
@@ -22,7 +23,7 @@ switch ($action) {
         cargar_servicios_orden($conexion);
         break;
     case 'guardar_asignacion':
-        guardar_asignacion($conexion, $id_usuario_sesion);
+        guardar_asignacion($conexion, $id_usuario_sesion, $id_sucursal_activa);
         break;
     case 'obtener_asignacion':
         obtener_asignacion($conexion);
@@ -104,6 +105,7 @@ function listar(mysqli $conexion, int $idSucursal): void
                        GROUP_CONCAT(DISTINCT CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) SEPARATOR ', ') AS mecanicos_nombres,
                        ap.estado_asignacion,
                        ap.modo_asignacion,
+                       ap.motivo_anulacion,
                        ap.puntaje_calculado,
                        ap.prioridad,
                        ap.es_temporal_pausa,
@@ -136,7 +138,7 @@ function listar(mysqli $conexion, int $idSucursal): void
                   AND ap.estado_asignacion != 'Cancelado'
                   AND o.id_sucursal = ?
                 GROUP BY ap.id_asignacion, ao.id_orden, o.descripcion, ap.id_tipo_servicio, ts.nombre,
-                         ap.estado_asignacion, ap.modo_asignacion, ap.puntaje_calculado, ap.prioridad,
+                         ap.estado_asignacion, ap.modo_asignacion, ap.motivo_anulacion, ap.puntaje_calculado, ap.prioridad,
                          ap.es_temporal_pausa, ap.fecha_limite_confirmacion,
                          rt_ult.tipo_pausa, rt_ult.motivo_pausa, rt_ult.id_articulo_espera, ra.nombre, b.descripcion
                 ORDER BY FIELD(ap.estado_asignacion, 'Listo_Reanudar', 'En Curso', 'Pausado_Corta', 'Pendiente', 'En Cola', 'Pausado_Prolongada', 'Completado'),
@@ -230,7 +232,48 @@ function cargar_dependencias(mysqli $conexion, int $idSucursal): void
         $stmtMec = $conexion->prepare($sqlMec);
         $stmtMec->bind_param("i", $idSucursal);
         $stmtMec->execute();
-        $data['mecanicos'] = $stmtMec->get_result()->fetch_all(MYSQLI_ASSOC);
+        $mecanicosRows = $stmtMec->get_result()->fetch_all(MYSQLI_ASSOC);
+
+        $mapaEspMec = [];
+        $resEspMec = $conexion->query(
+            "SELECT ee.id_empleado, ee.id_especialidad, esp.nombre
+             FROM empleado_especialidad ee
+             INNER JOIN especialidad esp ON ee.id_especialidad = esp.id_especialidad
+             WHERE ee.estado = 'activo' AND esp.estado = 'activo'
+             ORDER BY esp.nombre ASC"
+        );
+        while ($re = $resEspMec->fetch_assoc()) {
+            $mapaEspMec[(int)$re['id_empleado']][] = [
+                'id_especialidad' => (int)$re['id_especialidad'],
+                'nombre' => $re['nombre'],
+            ];
+        }
+        foreach ($mecanicosRows as &$mecRow) {
+            $idE = (int)$mecRow['id_empleado'];
+            $mecRow['especialidades'] = $mapaEspMec[$idE] ?? [];
+        }
+        unset($mecRow);
+        $data['mecanicos'] = $mecanicosRows;
+
+        $servicioEspecialidades = [];
+        $resServEsp = $conexion->query(
+            "SELECT se.id_tipo_servicio, se.id_especialidad, esp.nombre, se.es_obligatoria, se.cantidad_mecanicos, se.es_indivisible
+             FROM servicio_especialidad se
+             INNER JOIN especialidad esp ON se.id_especialidad = esp.id_especialidad
+             WHERE esp.estado = 'activo'
+             ORDER BY se.es_obligatoria DESC, esp.nombre ASC"
+        );
+        while ($rse = $resServEsp->fetch_assoc()) {
+            $idTS = (int)$rse['id_tipo_servicio'];
+            $servicioEspecialidades[$idTS][] = [
+                'id_especialidad' => (int)$rse['id_especialidad'],
+                'nombre' => $rse['nombre'],
+                'es_obligatoria' => (int)$rse['es_obligatoria'],
+                'cantidad_mecanicos' => (int)$rse['cantidad_mecanicos'],
+                'es_indivisible' => (int)$rse['es_indivisible'],
+            ];
+        }
+        $data['servicio_especialidades'] = $servicioEspecialidades;
 
         $data['precios'] = $conexion->query("SELECT id_precio, monto FROM precio WHERE estado = 'activo' ORDER BY monto ASC")->fetch_all(MYSQLI_ASSOC);
         $data['repuestos'] = $conexion->query("SELECT id_articulo, nombre, IFNULL(num_serie, '') AS num_serie FROM repuesto_articulo WHERE estado = 'activo' ORDER BY nombre ASC")->fetch_all(MYSQLI_ASSOC);
@@ -306,6 +349,7 @@ function obtener_asignacion(mysqli $conexion): void
 {
     $id = (int)($_GET['id'] ?? 0);
     $sql = "SELECT ap.id_asignacion, ao.id_orden, ap.id_tipo_servicio,
+                   ap.motivo_anulacion,
                    DATE(ap.fecha_asignacion) AS fecha_asignacion,
                    TIME(ap.hora_asignacion) AS hora_asignacion,
                    t.id_bahia, t.id_precio
@@ -340,7 +384,7 @@ function obtener_asignacion(mysqli $conexion): void
     }
 }
 
-function guardar_asignacion(mysqli $conexion, int $usuario): void
+function guardar_asignacion(mysqli $conexion, int $usuario, int $idSucursal): void
 {
     $idAsignacion = !empty($_POST['id_asignacion']) ? (int)$_POST['id_asignacion'] : 0;
     $idOrden = (int)($_POST['id_orden'] ?? 0);
@@ -451,6 +495,52 @@ function guardar_asignacion(mysqli $conexion, int $usuario): void
     $esTemporalPausa = 0;
     foreach ($mecanicos as $idEmpRaw) {
         $idEmp = (int)$idEmpRaw;
+
+        $stmtDepMec = $conexion->prepare(
+            "SELECT CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS nombre_mec
+             FROM empleado e
+             INNER JOIN persona p ON e.id_persona = p.id_persona
+             INNER JOIN puesto pu ON e.id_puesto = pu.id_puesto AND pu.estado = 'activo'
+             INNER JOIN departamento d ON pu.id_departamento = d.id_departamento AND d.nombre = 'Mecánica' AND d.estado = 'activo'
+             INNER JOIN empleado_sucursal es ON e.id_empleado = es.id_empleado
+             WHERE e.id_empleado = ?
+               AND e.estado = 'activo'
+               AND es.id_sucursal = ?
+               AND es.estado = 'activo'
+               AND (es.fecha_fin IS NULL OR es.fecha_fin >= CURDATE())
+             LIMIT 1"
+        );
+        $stmtDepMec->bind_param("ii", $idEmp, $idSucursal);
+        $stmtDepMec->execute();
+        if ($stmtDepMec->get_result()->num_rows === 0) {
+            echo json_encode([
+                'success' => false,
+                'message' => "Operación denegada: El empleado #$idEmp no pertenece al departamento de Mecánica activo en esta sucursal.",
+            ]);
+            return;
+        }
+
+        $stmtPerm = $conexion->prepare(
+            "SELECT CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS nombre_mec
+             FROM permiso_empleado pe
+             INNER JOIN empleado e ON pe.id_empleado = e.id_empleado
+             INNER JOIN persona p ON e.id_persona = p.id_persona
+             WHERE pe.id_empleado = ?
+               AND pe.estado = 'activo'
+               AND (pe.fecha_inicio IS NULL OR pe.fecha_inicio <= CURDATE())
+               AND (pe.fecha_fin IS NULL OR pe.fecha_fin >= CURDATE())
+             LIMIT 1"
+        );
+        $stmtPerm->bind_param("i", $idEmp);
+        $stmtPerm->execute();
+        if ($rowPerm = $stmtPerm->get_result()->fetch_assoc()) {
+            echo json_encode([
+                'success' => false,
+                'message' => "Operación denegada: {$rowPerm['nombre_mec']} posee un permiso activo en la fecha actual.",
+            ]);
+            return;
+        }
+
         $stmtDisp = $conexion->prepare(
             "SELECT ap.estado_asignacion, ts.nombre AS servicio, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS nombre_mec
              FROM detalle_asignacion_p dap
@@ -506,6 +596,56 @@ function guardar_asignacion(mysqli $conexion, int $usuario): void
         }
     }
 
+    $valEsp = $motor->validarEspecialidadesManual($idTipoServ, $mecanicos);
+    $motivoAnulacionFinal = null;
+
+    if (!$valEsp['cumple']) {
+        $partesFalta = [];
+        foreach ($valEsp['incumplimientos'] as $inc) {
+            $partesFalta[] = "{$inc['nombre_completo']} (requiere: " . implode(', ', $inc['faltantes']) . ")";
+        }
+        $detalleFalta = implode('; ', $partesFalta);
+
+        $forzarEspecialidad = ((int)($_POST['forzar_especialidad'] ?? 0) === 1);
+        $motivoRaw = preg_replace('/\s+/u', ' ', trim($_POST['motivo_anulacion'] ?? ''));
+        $motivoInput = mb_substr($motivoRaw, 0, 200, 'UTF-8');
+
+        $idNivelSesion = (int)($_SESSION['id_nivel'] ?? 0);
+        $stmtNivel = $conexion->prepare("SELECT id_nivel FROM usuario WHERE id_usuario = ? LIMIT 1");
+        $stmtNivel->bind_param("i", $usuario);
+        $stmtNivel->execute();
+        if ($rowNiv = $stmtNivel->get_result()->fetch_assoc()) {
+            $idNivelSesion = (int)$rowNiv['id_nivel'];
+        }
+
+        if (!$forzarEspecialidad) {
+            echo json_encode([
+                'success' => false,
+                'requiere_anulacion' => true,
+                'message' => "Especialidad obligatoria no cumplida: {$detalleFalta}. Marque la autorización de Jefe de Taller e indique el motivo.",
+            ]);
+            return;
+        }
+
+        if ($idNivelSesion === 4) {
+            echo json_encode([
+                'success' => false,
+                'message' => 'Acceso denegado: Un usuario con rol básico de Mecánico no puede autorizar la anulación de especialidad obligatoria.',
+            ]);
+            return;
+        }
+
+        if (mb_strlen($motivoInput, 'UTF-8') < 10) {
+            echo json_encode([
+                'success' => false,
+                'message' => 'El motivo de anulación debe tener al menos 10 caracteres válidos.',
+            ]);
+            return;
+        }
+
+        $motivoAnulacionFinal = $motivoInput;
+    }
+
     $conexion->begin_transaction();
     try {
         $stmtMonto = $conexion->prepare("SELECT monto FROM precio WHERE id_precio = ? LIMIT 1");
@@ -518,15 +658,17 @@ function guardar_asignacion(mysqli $conexion, int $usuario): void
         $stmtUpdOS->execute();
 
         $fp = $fechaProg . ' ' . $horaProg;
+        $esInsert = ($idAsignacion === 0);
+        $motivoPrevio = null;
 
-        if ($idAsignacion === 0) {
+        if ($esInsert) {
             $sqlIns = "INSERT INTO asignacion_personal
                        (id_empleado, id_tipo_servicio, id_regla, fecha_asignacion, hora_asignacion,
-                        estado_asignacion, modo_asignacion, puntaje_calculado, prioridad,
+                        estado_asignacion, modo_asignacion, motivo_anulacion, puntaje_calculado, prioridad,
                         es_temporal_pausa, fecha_limite_confirmacion, estado, usuario_creacion)
-                       VALUES (NULL, ?, NULL, ?, ?, 'Pendiente', 'Manual', NULL, 'Normal', ?, NULL, 'activo', ?)";
+                       VALUES (NULL, ?, NULL, ?, ?, 'Pendiente', 'Manual', ?, NULL, 'Normal', ?, NULL, 'activo', ?)";
             $stmtA = $conexion->prepare($sqlIns);
-            $stmtA->bind_param("issii", $idTipoServ, $fp, $horaProg, $esTemporalPausa, $usuario);
+            $stmtA->bind_param("isssii", $idTipoServ, $fp, $horaProg, $motivoAnulacionFinal, $esTemporalPausa, $usuario);
             $stmtA->execute();
             $idAsigFinal = (int)$stmtA->insert_id;
 
@@ -536,6 +678,11 @@ function guardar_asignacion(mysqli $conexion, int $usuario): void
             $msg = 'Asignación manual creada exitosamente.';
         } else {
             $idAsigFinal = $idAsignacion;
+            $stmtPrev = $conexion->prepare("SELECT motivo_anulacion FROM asignacion_personal WHERE id_asignacion = ? LIMIT 1");
+            $stmtPrev->bind_param("i", $idAsigFinal);
+            $stmtPrev->execute();
+            $motivoPrevio = $stmtPrev->get_result()->fetch_assoc()['motivo_anulacion'] ?? null;
+
             $sqlUpd = "UPDATE asignacion_personal
                        SET id_empleado = NULL,
                            id_tipo_servicio = ?,
@@ -544,12 +691,13 @@ function guardar_asignacion(mysqli $conexion, int $usuario): void
                            hora_asignacion = ?,
                            estado_asignacion = 'Pendiente',
                            modo_asignacion = 'Manual',
+                           motivo_anulacion = ?,
                            puntaje_calculado = NULL,
                            es_temporal_pausa = ?,
                            fecha_limite_confirmacion = NULL
                        WHERE id_asignacion = ?";
             $stmtU = $conexion->prepare($sqlUpd);
-            $stmtU->bind_param("issii", $idTipoServ, $fp, $horaProg, $esTemporalPausa, $idAsigFinal);
+            $stmtU->bind_param("isssii", $idTipoServ, $fp, $horaProg, $motivoAnulacionFinal, $esTemporalPausa, $idAsigFinal);
             $stmtU->execute();
 
             $stmtDelDet = $conexion->prepare("DELETE FROM detalle_asignacion_p WHERE id_asignacion = ?");
@@ -598,6 +746,20 @@ function guardar_asignacion(mysqli $conexion, int $usuario): void
                 $stmtInsMec->bind_param("ii", $idAsigFinal, $idEmp);
                 $stmtInsMec->execute();
             }
+        }
+
+        if ($motivoAnulacionFinal !== null) {
+            registrarAuditoria(
+                $conexion,
+                'asignacion_personal',
+                $idAsigFinal,
+                $esInsert ? 'INSERT' : 'UPDATE',
+                'motivo_anulacion',
+                $motivoPrevio,
+                "ORD-$idOrden | Serv-$idTipoServ | Motivo: $motivoAnulacionFinal",
+                $usuario
+            );
+            $msg .= ' (Anulación de especialidad registrada).';
         }
 
         $conexion->commit();

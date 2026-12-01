@@ -172,6 +172,7 @@ require("../../header.php");
                                 <select class="form-select border-secondary shadow-sm" name="id_tipo_servicio" id="id_tipo_servicio" required disabled>
                                     <option value="">Seleccione primero una orden...</option>
                                 </select>
+                                <div id="info_especialidad_servicio" class="mt-2 p-2 rounded border bg-white shadow-sm small d-none"></div>
                             </div>
                         </div>
 
@@ -221,6 +222,23 @@ require("../../header.php");
 
                                 <div class="mt-2 p-2 border border-secondary rounded bg-white shadow-sm" id="contenedor_mecanicos" style="min-height: 60px;">
                                     <p class="text-muted small m-0" id="msg_sin_mecanicos">No hay mecánicos seleccionados.</p>
+                                </div>
+
+                                <div id="bloque_anulacion_especialidad" class="alert alert-warning border-warning mt-3 mb-0 shadow-sm d-none">
+                                    <div class="fw-bold text-dark small mb-2">
+                                        <i class="fas fa-exclamation-triangle text-danger me-1"></i>
+                                        <span id="texto_incumplimiento_esp">El mecánico seleccionado no cumple con la especialidad obligatoria del servicio.</span>
+                                    </div>
+                                    <div class="form-check mb-2">
+                                        <input class="form-check-input border-dark" type="checkbox" id="forzar_especialidad" name="forzar_especialidad" value="1">
+                                        <label class="form-check-label fw-bold small text-dark" for="forzar_especialidad" style="cursor:pointer;">
+                                            Autorización de Jefe de Taller: Forzar asignación sin especialidad obligatoria
+                                        </label>
+                                    </div>
+                                    <div>
+                                        <label class="fw-bold small text-dark mb-1">Motivo de anulación auditada <span class="text-danger">*</span> <small class="text-muted">(mínimo 10 caracteres)</small></label>
+                                        <textarea class="form-control form-control-sm border-secondary" id="motivo_anulacion" name="motivo_anulacion" rows="2" maxlength="200" placeholder="Justifique el motivo operativo para autorizar esta asignación..."></textarea>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -347,6 +365,6 @@ require("../../header.php");
 
 <script src="/Taller/Taller-Mecanica/bootstrap/js/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-<script src="../../modules/Taller/Scripts_Tiempos.js"></script>
+<script src="../../modules/Taller/Scripts_Tiempos.js?v=<?= filemtime(__DIR__ . '/../../modules/Taller/Scripts_Tiempos.js') ?>"></script>
 </body>
 </html>

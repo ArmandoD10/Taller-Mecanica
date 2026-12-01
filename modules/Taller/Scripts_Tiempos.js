@@ -2,10 +2,12 @@ let cacheOrdenes = [];
 let cacheMecanicos = [];
 let cacheMaquinaria = [];
 let cacheRepuestos = [];
+let cacheServicioEspecialidades = {};
 let serviciosPendientesAuto = [];
 let seleccionAutoActual = null;
 let mecanicosSeleccionados = [];
 let maquinariaSeleccionada = [];
+let motivoAnulacionEdicion = "";
 
 const API_TIEMPOS = "../../modules/Taller/Archivo_Tiempos.php";
 
@@ -26,6 +28,9 @@ document.addEventListener("DOMContentLoaded", () => {
                     ? `Sugerido por servicio: <span class="fw-bold text-success">RD$ ${parseFloat(precioSugerido).toFixed(2)}</span>`
                     : `Sugerido por servicio: <span class="fw-bold text-muted">N/A</span>`;
             }
+            renderizarInfoEspecialidadServicio(this.value);
+            renderizarBadgesMecanicosSeleccionados();
+            evaluarBloqueAnulacionEspecialidad();
         });
     }
 
@@ -128,31 +133,62 @@ function configurarBuscadoresManuales() {
     const hiddenMecanicoTemp = document.getElementById("id_empleado_temp");
 
     if (txtMecanico) {
-        txtMecanico.addEventListener("input", function () {
-            const busca = this.value.toLowerCase().trim();
+        const mostrarOpcionesMecanicos = filtroTexto => {
+            const busca = (filtroTexto || "").toLowerCase().trim();
             listaMecanico.innerHTML = "";
-            if (busca.length < 1) {
-                listaMecanico.classList.add("d-none");
+
+            const filtrados = cacheMecanicos.filter(m => {
+                if (!busca) return true;
+                const espNombres = (m.especialidades || []).map(e => e.nombre.toLowerCase()).join(" ");
+                return m.nombre_completo.toLowerCase().includes(busca) || espNombres.includes(busca);
+            });
+
+            if (filtrados.length === 0) {
+                listaMecanico.innerHTML = `<li class="list-group-item text-muted small py-2">No se encontraron mecánicos...</li>`;
+                listaMecanico.classList.remove("d-none");
                 return;
             }
-            const filtrados = cacheMecanicos.filter(m => m.nombre_completo.toLowerCase().includes(busca));
-            if (filtrados.length > 0) {
-                listaMecanico.classList.remove("d-none");
-                filtrados.forEach(m => {
-                    const li = document.createElement("li");
-                    li.className = "list-group-item list-group-item-action py-1";
-                    li.style.cursor = "pointer";
-                    li.textContent = m.nombre_completo;
-                    li.onclick = () => {
-                        txtMecanico.value = m.nombre_completo;
-                        hiddenMecanicoTemp.value = m.id_empleado;
-                        listaMecanico.classList.add("d-none");
-                    };
-                    listaMecanico.appendChild(li);
-                });
-            } else {
-                listaMecanico.classList.add("d-none");
-            }
+
+            const obligatorias = obtenerEspecialidadesObligatoriasServicioActual();
+            listaMecanico.classList.remove("d-none");
+
+            filtrados.forEach(m => {
+                const espArr = m.especialidades || [];
+                const textoEsp = espArr.length > 0 ? espArr.map(e => e.nombre).join(", ") : "Sin especialidad registrada";
+                const faltantes = obtenerFaltantesMecanico(m, obligatorias);
+                const incumple = obligatorias.length > 0 && faltantes.length > 0;
+
+                let estadoEspHtml = "";
+                if (obligatorias.length > 0) {
+                    estadoEspHtml = incumple
+                        ? `<span class="badge bg-warning text-dark border border-danger ms-2"><i class="fas fa-exclamation-triangle text-danger me-1"></i>Sin esp. obligatoria</span>`
+                        : `<span class="badge bg-success-subtle text-success border border-success-subtle ms-2"><i class="fas fa-check me-1"></i>Cumple especialidad</span>`;
+                }
+
+                const li = document.createElement("li");
+                li.className = `list-group-item list-group-item-action py-2 ${incumple ? "list-group-item-warning" : ""}`;
+                li.style.cursor = "pointer";
+                li.innerHTML = `
+                    <div class="d-flex justify-content-between align-items-center flex-wrap">
+                        <span class="fw-semibold text-dark">${escaparHtml(m.nombre_completo)}</span>
+                        ${estadoEspHtml}
+                    </div>
+                    <small class="text-muted d-block"><i class="fas fa-certificate me-1"></i>${escaparHtml(textoEsp)}</small>`;
+                li.onclick = () => {
+                    txtMecanico.value = m.nombre_completo;
+                    hiddenMecanicoTemp.value = m.id_empleado;
+                    listaMecanico.classList.add("d-none");
+                };
+                listaMecanico.appendChild(li);
+            });
+        };
+
+        txtMecanico.addEventListener("focus", function () {
+            mostrarOpcionesMecanicos(this.value);
+        });
+        txtMecanico.addEventListener("input", function () {
+            hiddenMecanicoTemp.value = "";
+            mostrarOpcionesMecanicos(this.value);
         });
     }
 
@@ -208,27 +244,62 @@ function configurarFormularios() {
     if (formAsig) {
         formAsig.addEventListener("submit", function (e) {
             e.preventDefault();
+            const modalAsigEl = document.getElementById("modalAsignacion");
+
             if (!document.getElementById("id_orden").value) {
-                Swal.fire("Atención", "Seleccione una orden válida.", "warning");
+                Swal.fire({ title: "Atención", text: "Seleccione una orden válida.", icon: "warning", target: modalAsigEl });
+                return;
+            }
+            if (!document.getElementById("id_tipo_servicio").value) {
+                Swal.fire({ title: "Atención", text: "Seleccione un servicio de la orden.", icon: "warning", target: modalAsigEl });
                 return;
             }
             if (!document.getElementById("id_bahia").value) {
-                Swal.fire("Atención", "Seleccione una bahía de Mecánica.", "warning");
+                Swal.fire({ title: "Atención", text: "Seleccione una bahía de Mecánica.", icon: "warning", target: modalAsigEl });
                 return;
             }
             if (!document.getElementById("id_precio").value) {
-                Swal.fire("Atención", "Seleccione una tarifa a aplicar.", "warning");
+                Swal.fire({ title: "Atención", text: "Seleccione una tarifa a aplicar.", icon: "warning", target: modalAsigEl });
                 return;
             }
             if (mecanicosSeleccionados.length === 0) {
-                Swal.fire("Atención", "Asigne al menos un mecánico.", "warning");
+                Swal.fire({ title: "Atención", text: "Asigne al menos un mecánico.", icon: "warning", target: modalAsigEl });
                 return;
+            }
+
+            const incumplimientos = obtenerIncumplimientosSeleccionados();
+            const chkForzar = document.getElementById("forzar_especialidad");
+            const txtMotivoAnul = document.getElementById("motivo_anulacion");
+
+            if (incumplimientos.length > 0) {
+                evaluarBloqueAnulacionEspecialidad();
+                if (!chkForzar || !chkForzar.checked) {
+                    Swal.fire({
+                        title: "Autorización Requerida",
+                        text: "Debe marcar la casilla de Autorización de Jefe de Taller para forzar la asignación sin especialidad obligatoria.",
+                        icon: "warning",
+                        target: modalAsigEl
+                    });
+                    return;
+                }
+                const motivoLimpio = (txtMotivoAnul ? txtMotivoAnul.value : "").trim().replace(/\s+/g, " ");
+                if (motivoLimpio.length < 10) {
+                    Swal.fire({
+                        title: "Motivo Insuficiente",
+                        text: "Escriba un motivo de anulación válido de al menos 10 caracteres.",
+                        icon: "warning",
+                        target: modalAsigEl
+                    });
+                    return;
+                }
             }
 
             const formData = new FormData(this);
             if (document.getElementById("id_tipo_servicio").disabled) {
                 formData.append("id_tipo_servicio", document.getElementById("id_tipo_servicio").value);
             }
+            formData.set("forzar_especialidad", incumplimientos.length > 0 && chkForzar && chkForzar.checked ? "1" : "0");
+            formData.set("motivo_anulacion", incumplimientos.length > 0 && txtMotivoAnul ? txtMotivoAnul.value.trim() : "");
             formData.append("mecanicos", JSON.stringify(mecanicosSeleccionados));
             formData.append("maquinarias", JSON.stringify(maquinariaSeleccionada));
 
@@ -241,7 +312,10 @@ function configurarFormularios() {
                         cargarDependencias();
                         Swal.fire("Éxito", data.message, "success");
                     } else {
-                        Swal.fire("Atención", data.message, "warning");
+                        if (data.requiere_anulacion) {
+                            evaluarBloqueAnulacionEspecialidad();
+                        }
+                        Swal.fire({ title: "Atención", text: data.message, icon: "warning", target: modalAsigEl });
                     }
                 });
         });
@@ -256,16 +330,35 @@ function configurarFormularios() {
             const motivo = document.getElementById("motivo_pausa").value.trim();
             const idArt = document.getElementById("id_articulo_espera").value;
 
+            const modalPausaEl = document.getElementById("modalPausa");
             if (!motivo) {
-                Swal.fire("Atención", "Indique el motivo de la pausa.", "warning");
+                Swal.fire({
+                    title: "Atención",
+                    text: "Indique el motivo de la pausa.",
+                    icon: "warning",
+                    target: modalPausaEl
+                });
                 return;
             }
-            if (tipo === "Prolongada" && /cotizaci[oó]n|presupuesto/i.test(motivo)) {
-                Swal.fire("Operación Denegada", "No se permite pausa prolongada por espera de cotización.", "error");
+
+            const motivoNormalizado = motivo.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+            if (/cotiz|presupuest/i.test(motivoNormalizado)) {
+                Swal.fire({
+                    title: "Operación Denegada",
+                    text: "No se puede pausar un trabajo por cotización; las cotizaciones son previas a la orden de servicio.",
+                    icon: "error",
+                    target: modalPausaEl
+                });
                 return;
             }
+
             if (tipo === "Prolongada" && causa === "repuesto" && !idArt) {
-                Swal.fire("Atención", "Seleccione el repuesto esperado para vincular la recepción automática.", "warning");
+                Swal.fire({
+                    title: "Atención",
+                    text: "Seleccione el repuesto esperado para vincular la recepción automática.",
+                    icon: "warning",
+                    target: modalPausaEl
+                });
                 return;
             }
 
@@ -286,7 +379,12 @@ function configurarFormularios() {
                         cargarDependencias();
                         Swal.fire("Pausa Registrada", data.message, "success");
                     } else {
-                        Swal.fire("Error", data.message, "error");
+                        Swal.fire({
+                            title: "Operación Denegada",
+                            text: data.message,
+                            icon: "error",
+                            target: modalPausaEl
+                        });
                     }
                 });
         });
@@ -337,6 +435,9 @@ function listar() {
                 const modoBadge = a.modo_asignacion === "Automatica"
                     ? `<span class="badge bg-success-subtle text-success border border-success-subtle ms-1" style="font-size:0.68rem;">Auto${a.puntaje_calculado ? ` (${parseFloat(a.puntaje_calculado).toFixed(1)})` : ""}</span>`
                     : `<span class="badge bg-light text-secondary border ms-1" style="font-size:0.68rem;">Manual</span>`;
+                const anulacionBadge = a.modo_asignacion === "Manual" && a.motivo_anulacion
+                    ? `<span class="badge bg-warning text-dark border border-danger ms-1" style="font-size:0.68rem;cursor:help;" data-bs-toggle="tooltip" data-bs-placement="top" title="Excepción Jefe de Taller: ${escaparHtml(a.motivo_anulacion)}"><i class="fas fa-shield-alt text-danger me-1"></i>Anulación Esp.</span>`
+                    : "";
                 const prioBadge = a.prioridad === "Urgente"
                     ? `<span class="badge bg-danger ms-1" style="font-size:0.68rem;">Urgente</span>`
                     : (a.prioridad === "Alta" ? `<span class="badge bg-warning text-dark ms-1" style="font-size:0.68rem;">Alta</span>` : "");
@@ -358,7 +459,7 @@ function listar() {
                         <small class="text-muted">${a.bahia_nombre || "Sin bahía reservada"}</small>
                     </td>
                     <td>
-                        <div>${a.mecanicos_nombres || '<span class="text-muted fst-italic">En espera de técnico</span>'} ${modoBadge}</div>
+                        <div>${a.mecanicos_nombres || '<span class="text-muted fst-italic">En espera de técnico</span>'} ${modoBadge}${anulacionBadge}</div>
                     </td>
                     <td>${badgeEstado}</td>
                     <td>${a.hora_inicio_fmt || "--:--"}</td>
@@ -367,6 +468,10 @@ function listar() {
                 `;
                 tbody.appendChild(tr);
             });
+
+            if (window.bootstrap && bootstrap.Tooltip) {
+                tbody.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => new bootstrap.Tooltip(el));
+            }
         });
 }
 
@@ -501,6 +606,7 @@ function cargarDependencias() {
             cacheMecanicos = data.data.mecanicos || [];
             cacheMaquinaria = data.data.maquinaria || [];
             cacheRepuestos = data.data.repuestos || [];
+            cacheServicioEspecialidades = data.data.servicio_especialidades || {};
 
             const selBahia = document.getElementById("id_bahia");
             if (selBahia) {
@@ -863,6 +969,8 @@ function cargarServiciosPorOrden(idOrden, idServicioPreseleccionado = null, idAs
         selServicio.innerHTML = '<option value="" data-precio="">Seleccione primero una orden válida...</option>';
         selServicio.disabled = true;
         document.getElementById("lbl_precio_sugerido").innerHTML = `Sugerido por servicio: <span class="fw-bold text-muted">RD$ 0.00</span>`;
+        renderizarInfoEspecialidadServicio("");
+        evaluarBloqueAnulacionEspecialidad();
         return;
     }
 
@@ -883,20 +991,157 @@ function cargarServiciosPorOrden(idOrden, idServicioPreseleccionado = null, idAs
                 if (idServicioPreseleccionado) {
                     selServicio.value = idServicioPreseleccionado;
                     selServicio.dispatchEvent(new Event("change"));
+                } else {
+                    renderizarInfoEspecialidadServicio("");
+                    evaluarBloqueAnulacionEspecialidad();
                 }
             } else {
                 selServicio.innerHTML = '<option value="" data-precio="">Todos los servicios ya fueron asignados</option>';
                 selServicio.disabled = true;
                 document.getElementById("lbl_precio_sugerido").innerHTML = `Sugerido por servicio: <span class="fw-bold text-muted">N/A</span>`;
+                renderizarInfoEspecialidadServicio("");
+                evaluarBloqueAnulacionEspecialidad();
             }
         });
+}
+
+function obtenerReglasServicioActual() {
+    const idTipo = document.getElementById("id_tipo_servicio")?.value || "";
+    if (!idTipo) return [];
+    return cacheServicioEspecialidades[idTipo] || [];
+}
+
+function obtenerEspecialidadesObligatoriasServicioActual() {
+    return obtenerReglasServicioActual().filter(r => Number(r.es_obligatoria) === 1);
+}
+
+function obtenerFaltantesMecanico(mecanicoObj, obligatorias) {
+    if (!obligatorias || obligatorias.length === 0) return [];
+    const idsMec = new Set((mecanicoObj?.especialidades || []).map(e => Number(e.id_especialidad)));
+    return obligatorias.filter(obl => !idsMec.has(Number(obl.id_especialidad))).map(obl => obl.nombre);
+}
+
+function obtenerIncumplimientosSeleccionados() {
+    const obligatorias = obtenerEspecialidadesObligatoriasServicioActual();
+    if (obligatorias.length === 0 || mecanicosSeleccionados.length === 0) return [];
+
+    const resultado = [];
+    mecanicosSeleccionados.forEach(idStr => {
+        const mec = cacheMecanicos.find(m => String(m.id_empleado) === String(idStr));
+        const faltantes = obtenerFaltantesMecanico(mec, obligatorias);
+        if (faltantes.length > 0) {
+            resultado.push({
+                id_empleado: idStr,
+                nombre: mec ? mec.nombre_completo : `Empleado #${idStr}`,
+                faltantes
+            });
+        }
+    });
+    return resultado;
+}
+
+function renderizarInfoEspecialidadServicio(idTipoServicio) {
+    const box = document.getElementById("info_especialidad_servicio");
+    if (!box) return;
+    if (!idTipoServicio) {
+        box.classList.add("d-none");
+        box.innerHTML = "";
+        return;
+    }
+
+    const reglas = cacheServicioEspecialidades[idTipoServicio] || [];
+    box.classList.remove("d-none");
+
+    if (reglas.length === 0) {
+        box.innerHTML = `<i class="fas fa-info-circle text-secondary me-1"></i><strong>Especialidad:</strong> Sin requisito específico registrado.`;
+        return;
+    }
+
+    const cupoMax = Math.max(1, ...reglas.map(r => Number(r.cantidad_mecanicos || 1)));
+    const itemsHtml = reglas.map(r => {
+        const badge = Number(r.es_obligatoria) === 1
+            ? `<span class="badge bg-danger ms-1">Obligatoria</span>`
+            : `<span class="badge bg-info text-dark ms-1">Deseable</span>`;
+        return `<span class="me-2">${escaparHtml(r.nombre)}${badge}</span>`;
+    }).join("");
+
+    box.innerHTML = `
+        <div><i class="fas fa-certificate text-primary me-1"></i><strong>Requisito del servicio:</strong> ${itemsHtml}</div>
+        <div class="text-muted mt-1" style="font-size:0.75rem;">Personal sugerido: ${cupoMax} mecánico(s)</div>`;
+}
+
+function renderizarBadgesMecanicosSeleccionados() {
+    const contenedor = document.getElementById("contenedor_mecanicos");
+    if (!contenedor) return;
+
+    if (mecanicosSeleccionados.length === 0) {
+        contenedor.innerHTML = '<p class="text-muted small m-0" id="msg_sin_mecanicos">No hay mecánicos seleccionados.</p>';
+        return;
+    }
+
+    const obligatorias = obtenerEspecialidadesObligatoriasServicioActual();
+    contenedor.innerHTML = '<p class="text-muted small m-0" id="msg_sin_mecanicos" style="display:none;">No hay mecánicos seleccionados.</p>';
+
+    mecanicosSeleccionados.forEach(idStr => {
+        const mec = cacheMecanicos.find(m => String(m.id_empleado) === String(idStr));
+        const nombre = mec ? mec.nombre_completo : `Empleado #${idStr}`;
+        const espTxt = mec && mec.especialidades && mec.especialidades.length > 0
+            ? ` (${mec.especialidades.map(e => e.nombre).join(", ")})`
+            : " (Sin esp.)";
+        const faltantes = obtenerFaltantesMecanico(mec, obligatorias);
+        const incumple = obligatorias.length > 0 && faltantes.length > 0;
+
+        const span = document.createElement("span");
+        span.className = incumple
+            ? "badge bg-warning text-dark border border-danger me-2 mb-2 p-2 fs-6 shadow-sm"
+            : "badge bg-primary me-2 mb-2 p-2 fs-6 shadow-sm";
+        span.id = `badge_mec_${idStr}`;
+        const alertaIcon = incumple ? `<i class="fas fa-exclamation-triangle text-danger me-1" title="Falta: ${escaparHtml(faltantes.join(", "))}"></i>` : "";
+        span.innerHTML = `${alertaIcon}${escaparHtml(nombre)}<small class="fw-normal">${escaparHtml(espTxt)}</small> <i class="fas fa-times ms-2" style="cursor:pointer" onclick="removerMecanico('${idStr}')"></i>`;
+        contenedor.appendChild(span);
+    });
+}
+
+function evaluarBloqueAnulacionEspecialidad() {
+    const bloque = document.getElementById("bloque_anulacion_especialidad");
+    const txtDetalle = document.getElementById("texto_incumplimiento_esp");
+    const chk = document.getElementById("forzar_especialidad");
+    const motivo = document.getElementById("motivo_anulacion");
+    if (!bloque) return;
+
+    const incumplimientos = obtenerIncumplimientosSeleccionados();
+    if (incumplimientos.length === 0) {
+        bloque.classList.add("d-none");
+        if (chk) chk.checked = false;
+        if (motivo) motivo.value = "";
+        return;
+    }
+
+    const detalle = incumplimientos
+        .map(i => `${i.nombre} no posee la especialidad obligatoria (${i.faltantes.join(", ")})`)
+        .join("; ");
+    if (txtDetalle) {
+        txtDetalle.textContent = `${detalle}.`;
+    }
+    bloque.classList.remove("d-none");
+
+    if (motivoAnulacionEdicion) {
+        if (chk) chk.checked = true;
+        if (motivo && !motivo.value) motivo.value = motivoAnulacionEdicion;
+        motivoAnulacionEdicion = "";
+    }
 }
 
 function agregarMecanicoLista() {
     const id = document.getElementById("id_empleado_temp").value;
     const nombre = document.getElementById("txt_buscar_empleado").value;
     if (!id || !nombre) {
-        Swal.fire("Atención", "Seleccione un mecánico de la lista.", "warning");
+        Swal.fire({
+            title: "Atención",
+            text: "Seleccione un mecánico de la lista desplegable.",
+            icon: "warning",
+            target: document.getElementById("modalAsignacion")
+        });
         return;
     }
     agregarMecanicoVisual(id, nombre);
@@ -904,29 +1149,20 @@ function agregarMecanicoLista() {
     document.getElementById("txt_buscar_empleado").value = "";
 }
 
-function agregarMecanicoVisual(id, nombre) {
+function agregarMecanicoVisual(id) {
     const idStr = String(id);
-    if (mecanicosSeleccionados.includes(idStr)) return;
-    mecanicosSeleccionados.push(idStr);
-    const msg = document.getElementById("msg_sin_mecanicos");
-    if (msg) msg.style.display = "none";
-
-    const div = document.createElement("span");
-    div.className = "badge bg-primary me-2 mb-2 p-2 fs-6 shadow-sm";
-    div.id = `badge_mec_${idStr}`;
-    div.innerHTML = `${escaparHtml(nombre)} <i class="fas fa-times ms-2" style="cursor:pointer" onclick="removerMecanico('${idStr}')"></i>`;
-    document.getElementById("contenedor_mecanicos").appendChild(div);
+    if (!mecanicosSeleccionados.includes(idStr)) {
+        mecanicosSeleccionados.push(idStr);
+    }
+    renderizarBadgesMecanicosSeleccionados();
+    evaluarBloqueAnulacionEspecialidad();
 }
 
 function removerMecanico(id) {
     const idStr = String(id);
     mecanicosSeleccionados = mecanicosSeleccionados.filter(i => i !== idStr);
-    const badge = document.getElementById(`badge_mec_${idStr}`);
-    if (badge) badge.remove();
-    if (mecanicosSeleccionados.length === 0) {
-        const msg = document.getElementById("msg_sin_mecanicos");
-        if (msg) msg.style.display = "block";
-    }
+    renderizarBadgesMecanicosSeleccionados();
+    evaluarBloqueAnulacionEspecialidad();
 }
 
 function agregarMaquinariaLista() {
@@ -1031,6 +1267,7 @@ function nuevaAsignacion() {
     document.getElementById("lbl_precio_sugerido").innerHTML = `Sugerido por servicio: <span class="fw-bold text-muted">RD$ 0.00</span>`;
 
     mecanicosSeleccionados = [];
+    motivoAnulacionEdicion = "";
     document.getElementById("contenedor_mecanicos").innerHTML = '<p class="text-muted small m-0" id="msg_sin_mecanicos">No hay mecánicos seleccionados.</p>';
 
     maquinariaSeleccionada = [];
@@ -1039,6 +1276,8 @@ function nuevaAsignacion() {
     const selServicio = document.getElementById("id_tipo_servicio");
     selServicio.innerHTML = '<option value="" data-precio="">Seleccione primero una orden válida...</option>';
     selServicio.disabled = true;
+    renderizarInfoEspecialidadServicio("");
+    evaluarBloqueAnulacionEspecialidad();
 
     const now = new Date();
     document.getElementById("fecha_asignacion").value =
@@ -1074,6 +1313,16 @@ function editarAsignacion(id) {
                 document.getElementById("lbl_orden_vehiculo").innerText = ordCache.vehiculo;
             }
 
+            motivoAnulacionEdicion = d.motivo_anulacion || "";
+            document.getElementById("forzar_especialidad").checked = false;
+            document.getElementById("motivo_anulacion").value = "";
+
+            mecanicosSeleccionados = [];
+            document.getElementById("contenedor_mecanicos").innerHTML = '<p class="text-muted small m-0" id="msg_sin_mecanicos">No hay mecánicos seleccionados.</p>';
+            (d.mecanicos || []).forEach(idEmp => {
+                agregarMecanicoVisual(idEmp);
+            });
+
             cargarServiciosPorOrden(d.id_orden, d.id_tipo_servicio, d.id_asignacion);
 
             const selBahia = document.getElementById("id_bahia");
@@ -1088,13 +1337,6 @@ function editarAsignacion(id) {
             document.getElementById("id_precio").value = d.id_precio || "";
             document.getElementById("fecha_asignacion").value = d.fecha_asignacion;
             document.getElementById("hora_asignacion").value = (d.hora_asignacion || "08:00").substring(0, 5);
-
-            mecanicosSeleccionados = [];
-            document.getElementById("contenedor_mecanicos").innerHTML = '<p class="text-muted small m-0" id="msg_sin_mecanicos">No hay mecánicos seleccionados.</p>';
-            (d.mecanicos || []).forEach(idEmp => {
-                const mec = cacheMecanicos.find(m => Number(m.id_empleado) === Number(idEmp));
-                if (mec) agregarMecanicoVisual(mec.id_empleado, mec.nombre_completo);
-            });
 
             maquinariaSeleccionada = [];
             document.getElementById("contenedor_maquinaria").innerHTML = '<p class="text-muted small m-0" id="msg_sin_maquinaria">Ninguna asignada.</p>';

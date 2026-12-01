@@ -952,6 +952,7 @@ class MotorAsignacionService
                                hora_asignacion = CURTIME(),
                                estado_asignacion = 'Pendiente',
                                modo_asignacion = 'Automatica',
+                               motivo_anulacion = NULL,
                                puntaje_calculado = ?,
                                prioridad = ?,
                                es_temporal_pausa = ?,
@@ -1183,17 +1184,21 @@ class MotorAsignacionService
         int $idUsuario,
         bool $transaccionPropia = true
     ): array {
-        if (!in_array($tipoPausa, ['Corta', 'Prolongada'], true)) {
-            throw new Exception("Tipo de pausa inválido.");
-        }
-
         $motivoLimpio = mb_substr(trim($motivoPausa), 0, 150, 'UTF-8');
         if ($motivoLimpio === '') {
             throw new Exception("Debe especificar el motivo de la pausa.");
         }
 
-        if ($tipoPausa === 'Prolongada' && preg_match('/cotizaci[oó]n|presupuesto/iu', $motivoLimpio)) {
-            throw new Exception("No se permite registrar una Pausa Prolongada por espera de cotización.");
+        $motivoNormalizado = strtr(
+            mb_strtolower($motivoLimpio, 'UTF-8'),
+            ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'ü' => 'u']
+        );
+        if (preg_match('/cotiz|presupuest/iu', $motivoNormalizado)) {
+            throw new Exception("No se puede pausar un trabajo por cotización; las cotizaciones son previas a la orden de servicio.");
+        }
+
+        if (!in_array($tipoPausa, ['Corta', 'Prolongada'], true)) {
+            throw new Exception("Tipo de pausa inválido.");
         }
 
         if ($transaccionPropia) {
@@ -1723,6 +1728,91 @@ class MotorAsignacionService
         $stmt->bind_param($types, ...$ids);
         $stmt->execute();
         return $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    }
+
+    public function validarEspecialidadesManual(int $idTipoServicio, array $idsEmpleados): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $idsEmpleados), fn(int $id): bool => $id > 0)));
+
+        $sqlReq = "SELECT se.id_especialidad, esp.nombre, se.es_obligatoria, se.cantidad_mecanicos, se.es_indivisible
+                   FROM servicio_especialidad se
+                   INNER JOIN especialidad esp ON se.id_especialidad = esp.id_especialidad
+                   WHERE se.id_tipo_servicio = ? AND esp.estado = 'activo'";
+        $stmtReq = $this->db->prepare($sqlReq);
+        $stmtReq->bind_param("i", $idTipoServicio);
+        $stmtReq->execute();
+        $rowsReq = $stmtReq->get_result()->fetch_all(MYSQLI_ASSOC);
+
+        $obligatorias = [];
+        foreach ($rowsReq as $r) {
+            if ((int)$r['es_obligatoria'] === 1) {
+                $obligatorias[(int)$r['id_especialidad']] = $r['nombre'];
+            }
+        }
+
+        if (empty($obligatorias) || empty($ids)) {
+            return [
+                'cumple' => true,
+                'obligatorias' => $obligatorias,
+                'incumplimientos' => [],
+            ];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $types = str_repeat('i', count($ids));
+
+        $sqlEmp = "SELECT e.id_empleado, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS nombre_completo
+                   FROM empleado e
+                   INNER JOIN persona p ON e.id_persona = p.id_persona
+                   WHERE e.id_empleado IN ($placeholders)";
+        $stmtEmp = $this->db->prepare($sqlEmp);
+        $stmtEmp->bind_param($types, ...$ids);
+        $stmtEmp->execute();
+        $resEmp = $stmtEmp->get_result();
+
+        $nombresEmp = [];
+        while ($row = $resEmp->fetch_assoc()) {
+            $nombresEmp[(int)$row['id_empleado']] = trim($row['nombre_completo']);
+        }
+
+        $sqlEsp = "SELECT ee.id_empleado, ee.id_especialidad
+                   FROM empleado_especialidad ee
+                   INNER JOIN especialidad esp ON ee.id_especialidad = esp.id_especialidad
+                   WHERE ee.id_empleado IN ($placeholders)
+                     AND ee.estado = 'activo'
+                     AND esp.estado = 'activo'";
+        $stmtEsp = $this->db->prepare($sqlEsp);
+        $stmtEsp->bind_param($types, ...$ids);
+        $stmtEsp->execute();
+        $resEsp = $stmtEsp->get_result();
+
+        $mapaEspEmp = [];
+        while ($row = $resEsp->fetch_assoc()) {
+            $mapaEspEmp[(int)$row['id_empleado']][(int)$row['id_especialidad']] = true;
+        }
+
+        $incumplimientos = [];
+        foreach ($ids as $idEmp) {
+            $faltantes = [];
+            foreach ($obligatorias as $idEspObl => $nomEspObl) {
+                if (empty($mapaEspEmp[$idEmp][$idEspObl])) {
+                    $faltantes[] = $nomEspObl;
+                }
+            }
+            if (!empty($faltantes)) {
+                $incumplimientos[] = [
+                    'id_empleado' => $idEmp,
+                    'nombre_completo' => $nombresEmp[$idEmp] ?? "Empleado #$idEmp",
+                    'faltantes' => $faltantes,
+                ];
+            }
+        }
+
+        return [
+            'cumple' => empty($incumplimientos),
+            'obligatorias' => $obligatorias,
+            'incumplimientos' => $incumplimientos,
+        ];
     }
 
     private function buscarAsignacionActivaServicio(int $idOrden, int $idTipoServicio): ?array

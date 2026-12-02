@@ -3,19 +3,28 @@ include("../../controller/conexion.php");
 header('Content-Type: application/json');
 session_start();
 
-$action = $_GET['action'] ?? '';
-$id_usuario_sesion = $_SESSION['id_usuario'] ?? 0;
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
-// 1. OBTENER INFORMACIÓN DEL EMPLEADO Y SUCURSAL
+$action = $_GET['action'] ?? '';
+$id_usuario_sesion = (int)($_SESSION['id_usuario'] ?? 0);
+
 $id_sucursal_user = (int)($_SESSION['id_sucursal'] ?? 0);
 if ($id_sucursal_user === 0 && $id_usuario_sesion > 0) {
-    $sql_info = "SELECT es.id_sucursal FROM empleado_usuario eu
+    $sql_info = "SELECT es.id_sucursal
+                 FROM empleado_usuario eu
                  INNER JOIN empleado_sucursal es ON eu.id_empleado = es.id_empleado
-                 WHERE eu.id_usuario = ? AND es.estado = 'activo' LIMIT 1";
+                 WHERE eu.id_usuario = ? AND es.estado = 'activo'
+                 LIMIT 1";
     $stmt_info = $conexion->prepare($sql_info);
     $stmt_info->bind_param("i", $id_usuario_sesion);
     $stmt_info->execute();
-    $res_info = $stmt_info->get_result()->fetch_assoc();
+    $res_info_q = $stmt_info->get_result();
+    $res_info = $res_info_q ? $res_info_q->fetch_assoc() : null;
+    if ($res_info_q) {
+        $res_info_q->free();
+    }
+    $stmt_info->close();
+
     if ($res_info) {
         $id_sucursal_user = (int)$res_info['id_sucursal'];
     }
@@ -24,18 +33,15 @@ if ($id_sucursal_user === 0) {
     $id_sucursal_user = 1;
 }
 
-// 2. PROCESAMIENTO DE ACCIONES
 switch ($action) {
     case 'listar_inspecciones':
-        // 1. Fallback de seguridad: Si el usuario no tiene sucursal, asumimos la 1 (Principal)
-        if ($id_sucursal_user == 0) {
-            $id_sucursal_user = 1; 
+        if ($id_sucursal_user === 0) {
+            $id_sucursal_user = 1;
         }
 
-        // 2. Cambiamos los JOIN por LEFT JOIN para que no oculte inspecciones aunque falte un dato
-        $sql = "SELECT 
-                    i.id_inspeccion, DATE_FORMAT(i.fecha_inspeccion, '%d/%m/%Y %h:%i %p') as fecha_inspeccion, 
-                    v.placa, v.modelo, m.nombre as marca, col.nombre as color_nombre, 
+        $sql = "SELECT
+                    i.id_inspeccion, DATE_FORMAT(i.fecha_inspeccion, '%d/%m/%Y %h:%i %p') as fecha_inspeccion,
+                    v.placa, v.modelo, m.nombre as marca, col.nombre as color_nombre,
                     IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) as cliente_nombre,
                     (SELECT COUNT(*) FROM inspeccion_detalle idet WHERE idet.id_inspeccion = i.id_inspeccion AND idet.estado = 'D') as hallazgos_criticos
                 FROM inspeccion i
@@ -45,29 +51,33 @@ switch ($action) {
                 LEFT JOIN marca m ON v.id_marca = m.id_marca
                 LEFT JOIN color col ON v.id_color = col.id_color
                 LEFT JOIN orden o ON i.id_inspeccion = o.id_inspeccion
-                WHERE (i.id_sucursal = ? OR i.id_sucursal IS NULL) 
-                  AND i.estado = 'activo' 
-                  AND o.id_orden IS NULL 
+                WHERE (i.id_sucursal = ? OR i.id_sucursal IS NULL)
+                  AND i.estado = 'activo'
+                  AND i.estado_inspeccion = 'Completada'
+                  AND o.id_orden IS NULL
                 ORDER BY i.fecha_inspeccion DESC";
-                
+
         $stmt = $conexion->prepare($sql);
         $stmt->bind_param("i", $id_sucursal_user);
         $stmt->execute();
-        $resultado = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-        
+        $res = $stmt->get_result();
+        $resultado = $res ? $res->fetch_all(MYSQLI_ASSOC) : [];
+        if ($res) {
+            $res->free();
+        }
+        $stmt->close();
+
         echo json_encode([
-            'success' => true, 
-            'sucursal_detectada' => $id_sucursal_user, // Te lo mando para debug
-            'data' => $resultado
+            'success' => true,
+            'sucursal_detectada' => $id_sucursal_user,
+            'data' => $resultado,
         ]);
         break;
 
-
     case 'obtener_detalle_inspeccion':
-        $id_ins = (int)$_GET['id'];
+        $id_ins = (int)($_GET['id'] ?? 0);
 
-        // SE AGREGÓ: El JOIN con la tabla color para que no se quede botado
-        $sql_info = "SELECT 
+        $sql_info = "SELECT
                         v.placa, v.modelo, IFNULL(m.nombre, '') as marca,
                         IFNULL(col.nombre, 'No especificado') as color_nombre,
                         IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) as cliente_nombre
@@ -81,48 +91,63 @@ switch ($action) {
         $stmt_info = $conexion->prepare($sql_info);
         $stmt_info->bind_param("i", $id_ins);
         $stmt_info->execute();
-        $info_vehiculo = $stmt_info->get_result()->fetch_assoc();
+        $res_info = $stmt_info->get_result();
+        $info_vehiculo = $res_info ? $res_info->fetch_assoc() : null;
+        if ($res_info) {
+            $res_info->free();
+        }
+        $stmt_info->close();
 
-        $sql_det = "SELECT elemento, categoria, estado FROM inspeccion_detalle 
+        $sql_det = "SELECT elemento, categoria, estado FROM inspeccion_detalle
                     WHERE id_inspeccion = ? AND estado IN ('D', 'F')";
         $stmt_det = $conexion->prepare($sql_det);
         $stmt_det->bind_param("i", $id_ins);
         $stmt_det->execute();
-        $hallazgos = $stmt_det->get_result()->fetch_all(MYSQLI_ASSOC);
+        $res_det = $stmt_det->get_result();
+        $hallazgos = $res_det ? $res_det->fetch_all(MYSQLI_ASSOC) : [];
+        if ($res_det) {
+            $res_det->free();
+        }
+        $stmt_det->close();
 
-        $sql_trabajos = "SELECT ts.descripcion 
-                         FROM inspeccion_trabajo it 
-                         JOIN trabajo_solicitado ts ON it.id_trabajo = ts.id_trabajo 
+        $sql_trabajos = "SELECT ts.descripcion
+                         FROM inspeccion_trabajo it
+                         JOIN trabajo_solicitado ts ON it.id_trabajo = ts.id_trabajo
                          WHERE it.id_inspeccion = ?";
         $stmt_trab = $conexion->prepare($sql_trabajos);
         $stmt_trab->bind_param("i", $id_ins);
         $stmt_trab->execute();
-        $trabajos = $stmt_trab->get_result()->fetch_all(MYSQLI_ASSOC);
+        $res_trab = $stmt_trab->get_result();
+        $trabajos = $res_trab ? $res_trab->fetch_all(MYSQLI_ASSOC) : [];
+        if ($res_trab) {
+            $res_trab->free();
+        }
+        $stmt_trab->close();
 
         echo json_encode([
-            'success' => true, 
+            'success' => true,
             'info_vehiculo' => $info_vehiculo,
-            'hallazgos' => $hallazgos, 
-            'trabajos' => $trabajos
+            'hallazgos' => $hallazgos,
+            'trabajos' => $trabajos,
         ]);
         break;
 
     case 'listar_catalogo_servicios':
-        // Asegúrate de que la columna se llame 'precio' en tu tabla Tipo_Servicio
-        $sql = "SELECT id_tipo_servicio, nombre, IFNULL(precio, 0) as precio_valor 
+        $sql = "SELECT id_tipo_servicio, nombre, IFNULL(precio, 0) as precio_valor
                 FROM tipo_servicio WHERE estado = 'activo'";
         $res = $conexion->query($sql);
         if ($res) {
-            echo json_encode(['success' => true, 'data' => $res->fetch_all(MYSQLI_ASSOC)]);
+            $rows = $res->fetch_all(MYSQLI_ASSOC);
+            $res->free();
+            echo json_encode(['success' => true, 'data' => $rows]);
         } else {
             echo json_encode(['success' => false, 'message' => 'Error SQL: ' . $conexion->error]);
         }
         break;
 
     case 'buscar_repuestos_stock':
-        $termino = "%".$_GET['term']."%";
-        // Buscamos el artículo y su stock en las góndolas de LA SUCURSAL DEL USUARIO
-        $sql = "SELECT a.id_articulo, a.nombre, a.precio_venta, a.imagen, 
+        $termino = "%" . ($_GET['term'] ?? '') . "%";
+        $sql = "SELECT a.id_articulo, a.nombre, a.precio_venta, a.imagen,
                        IFNULL(SUM(i.cantidad), 0) as stock_sucursal
                 FROM repuesto_articulo a
                 LEFT JOIN inventario i ON a.id_articulo = i.id_articulo
@@ -131,75 +156,106 @@ switch ($action) {
                 WHERE (a.nombre LIKE ? OR a.id_articulo LIKE ?)
                   AND (alm.id_sucursal = ? OR alm.id_sucursal IS NULL)
                 GROUP BY a.id_articulo LIMIT 10";
-                
+
         $stmt = $conexion->prepare($sql);
         $stmt->bind_param("ssi", $termino, $termino, $id_sucursal_user);
         $stmt->execute();
-        echo json_encode(['success' => true, 'data' => $stmt->get_result()->fetch_all(MYSQLI_ASSOC)]);
+        $res = $stmt->get_result();
+        $rows = $res ? $res->fetch_all(MYSQLI_ASSOC) : [];
+        if ($res) {
+            $res->free();
+        }
+        $stmt->close();
+        echo json_encode(['success' => true, 'data' => $rows]);
         break;
 
     case 'guardar_orden_maestra':
         $data = json_decode(file_get_contents("php://input"), true);
-        
+
         if (!$data) {
             echo json_encode(['success' => false, 'message' => 'Datos no recibidos']);
             break;
         }
 
+        $conexion->begin_transaction();
         try {
-            $conexion->begin_transaction();
-
-            // 1. VALIDACIÓN PREVIA DE STOCK (Evita inconsistencias antes de insertar nada)
             if (!empty($data['repuestos'])) {
-                foreach ($data['repuestos'] as $r) {
-                    $sql_check = "SELECT SUM(i.cantidad) as stock_disponible 
-                                  FROM inventario i 
-                                  INNER JOIN gondola g ON i.id_gondola = g.id_gondola
-                                  INNER JOIN almacen a ON g.id_almacen = a.id_almacen
-                                  WHERE i.id_articulo = ? AND a.id_sucursal = ?";
-                    $stmt_check = $conexion->prepare($sql_check);
-                    $stmt_check->bind_param("ii", $r['id_art'], $id_sucursal_user);
-                    $stmt_check->execute();
-                    $res_check = $stmt_check->get_result()->fetch_assoc();
-                    
-                    if (!$res_check || $res_check['stock_disponible'] < $r['cant']) {
-                        throw new Exception("Stock insuficiente para el producto ID: " . $r['id_art']);
+                $sql_check = "SELECT IFNULL(SUM(i.cantidad), 0) AS stock_disponible
+                              FROM inventario i
+                              INNER JOIN gondola g ON i.id_gondola = g.id_gondola
+                              INNER JOIN almacen a ON g.id_almacen = a.id_almacen
+                              WHERE i.id_articulo = ? AND a.id_sucursal = ?";
+                $stmt_check = $conexion->prepare($sql_check);
+                try {
+                    foreach ($data['repuestos'] as $r) {
+                        $idArt = (int)$r['id_art'];
+                        $cantReq = (int)$r['cant'];
+                        $stmt_check->bind_param("ii", $idArt, $id_sucursal_user);
+                        $stmt_check->execute();
+                        $res_q = $stmt_check->get_result();
+                        $res_check = $res_q ? $res_q->fetch_assoc() : null;
+                        if ($res_q) {
+                            $res_q->free();
+                        }
+
+                        if (!$res_check || (int)$res_check['stock_disponible'] < $cantReq) {
+                            throw new Exception("Stock insuficiente para el producto ID: " . $idArt);
+                        }
                     }
+                } finally {
+                    $stmt_check->close();
                 }
             }
 
-            // 2. INSERTAR CABECERA DE LA ORDEN
-            $sql_orden = "INSERT INTO orden (id_inspeccion, id_sucursal, descripcion, monto_total, usuario_creacion, estado) 
+            $usuarioOrden = $id_usuario_sesion > 0 ? $id_usuario_sesion : 1;
+            $idInspeccion = (int)$data['id_inspeccion'];
+            $descripcionOrden = (string)($data['descripcion'] ?? '');
+            $montoTotalOrden = (float)($data['monto_total'] ?? 0);
+
+            $sql_orden = "INSERT INTO orden (id_inspeccion, id_sucursal, descripcion, monto_total, usuario_creacion, estado)
                           VALUES (?, ?, ?, ?, ?, 'activo')";
             $stmt_o = $conexion->prepare($sql_orden);
-            $stmt_o->bind_param("iisdi", 
-                $data['id_inspeccion'], 
-                $id_sucursal_user, 
-                $data['descripcion'], 
-                $data['monto_total'], 
-                $id_usuario_sesion
-            );
-            $stmt_o->execute();
-            $id_orden = $conexion->insert_id;
+            try {
+                $stmt_o->bind_param(
+                    "iisdi",
+                    $idInspeccion,
+                    $id_sucursal_user,
+                    $descripcionOrden,
+                    $montoTotalOrden,
+                    $usuarioOrden
+                );
+                $stmt_o->execute();
+                $id_orden = (int)$stmt_o->insert_id;
+            } finally {
+                $stmt_o->close();
+            }
 
-            // 3. INSERTAR ESTADO INICIAL EN EL HISTORIAL (ID 1 = 'activa')
-            $id_estado_inicial = 1; 
+            $id_estado_inicial = 1;
             $sql_historial = "INSERT INTO orden_estado (id_orden, id_estado, usuario_creacion) VALUES (?, ?, ?)";
             $stmt_h = $conexion->prepare($sql_historial);
-            $stmt_h->bind_param("iii", $id_orden, $id_estado_inicial, $id_usuario_sesion);
-            $stmt_h->execute();
+            try {
+                $stmt_h->bind_param("iii", $id_orden, $id_estado_inicial, $usuarioOrden);
+                $stmt_h->execute();
+            } finally {
+                $stmt_h->close();
+            }
 
-            // 4. INSERTAR SERVICIOS
             if (!empty($data['servicios'])) {
-                $sql_serv = "INSERT INTO orden_servicio (id_orden, id_tipo_servicio, cantidad, precio_estimado) VALUES (?, ?, ?, ?)";
+                $sql_serv = "INSERT INTO orden_servicio (id_orden, id_tipo_servicio, cantidad, precio_estimado, estado) VALUES (?, ?, ?, ?, 'activo')";
                 $stmt_s = $conexion->prepare($sql_serv);
-                foreach ($data['servicios'] as $s) {
-                    $stmt_s->bind_param("iiid", $id_orden, $s['id_tipo'], $s['cant'], $s['precio']);
-                    $stmt_s->execute();
+                try {
+                    foreach ($data['servicios'] as $s) {
+                        $idTipo = (int)$s['id_tipo'];
+                        $cantS = (int)$s['cant'];
+                        $precioS = (float)$s['precio'];
+                        $stmt_s->bind_param("iiid", $id_orden, $idTipo, $cantS, $precioS);
+                        $stmt_s->execute();
+                    }
+                } finally {
+                    $stmt_s->close();
                 }
             }
 
-            // 5. INSERTAR REPUESTOS Y REBAJAR STOCK
             if (!empty($data['repuestos'])) {
                 $sql_rep_ins = "INSERT INTO orden_repuesto (id_orden, id_articulo, cantidad, precio_base) VALUES (?, ?, ?, ?)";
                 $stmt_r = $conexion->prepare($sql_rep_ins);
@@ -207,23 +263,31 @@ switch ($action) {
                 $sql_update_inv = "UPDATE inventario i
                                    INNER JOIN gondola g ON i.id_gondola = g.id_gondola
                                    INNER JOIN almacen a ON g.id_almacen = a.id_almacen
-                                   SET i.cantidad = i.cantidad - ? 
+                                   SET i.cantidad = i.cantidad - ?
                                    WHERE i.id_articulo = ? AND a.id_sucursal = ?";
                 $stmt_inv = $conexion->prepare($sql_update_inv);
 
-                foreach ($data['repuestos'] as $r) {
-                    $stmt_r->bind_param("iiid", $id_orden, $r['id_art'], $r['cant'], $r['precio']);
-                    $stmt_r->execute();
+                try {
+                    foreach ($data['repuestos'] as $r) {
+                        $idArt = (int)$r['id_art'];
+                        $cantR = (int)$r['cant'];
+                        $precioR = (float)$r['precio'];
 
-                    $stmt_inv->bind_param("iii", $r['cant'], $r['id_art'], $id_sucursal_user);
-                    $stmt_inv->execute();
+                        $stmt_r->bind_param("iiid", $id_orden, $idArt, $cantR, $precioR);
+                        $stmt_r->execute();
+
+                        $stmt_inv->bind_param("iii", $cantR, $idArt, $id_sucursal_user);
+                        $stmt_inv->execute();
+                    }
+                } finally {
+                    $stmt_r->close();
+                    $stmt_inv->close();
                 }
             }
 
             require_once("../../services/Taller/MotorAsignacionService.php");
             $motor = new MotorAsignacionService($conexion);
-            $usuarioMotor = $id_usuario_sesion > 0 ? (int)$id_usuario_sesion : 1;
-            $resAuto = $motor->asignarOrdenCompleta($id_orden, $usuarioMotor, true, false);
+            $resAuto = $motor->asignarOrdenCompleta($id_orden, $usuarioOrden, true, false);
 
             $conexion->commit();
             echo json_encode([
@@ -231,23 +295,22 @@ switch ($action) {
                 'id_orden' => $id_orden,
                 'asignacion_auto' => $resAuto,
             ]);
-
-        } catch (Exception $e) {
+        } catch (Throwable $e) {
             $conexion->rollback();
             echo json_encode(['success' => false, 'message' => $e->getMessage()]);
         }
         break;
 
     case 'listar_monitor_taller':
-        $sql = "SELECT 
+        $sql = "SELECT
                     o.id_orden, o.monto_total,
                     v.placa, m.nombre as marca, v.modelo,
                     IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) as cliente_nombre,
                     e.nombre as nombre_proceso,
                     (SELECT COUNT(*) FROM orden_servicio WHERE id_orden = o.id_orden AND estado = 'activo') as total_servicios,
                     (SELECT COUNT(*) FROM orden_repuesto WHERE id_orden = o.id_orden AND estado = 'activo') as total_repuestos,
-                    (SELECT COUNT(*) FROM asignacion_orden ao JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion WHERE ao.id_orden = o.id_orden AND ap.estado_asignacion = 'Completado' AND ap.estado = 'activo') as servicios_listos,
-                    (SELECT GROUP_CONCAT(DISTINCT per.nombre SEPARATOR ', ') FROM asignacion_orden ao JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion JOIN detalle_asignacion_p dap ON ao.id_asignacion = dap.id_asignacion JOIN empleado emp ON dap.id_empleado = emp.id_empleado JOIN persona per ON emp.id_persona = per.id_persona WHERE ao.id_orden = o.id_orden AND ap.estado = 'activo' AND dap.estado = 'activo') as tecnico_principal
+                    (SELECT COUNT(DISTINCT os2.id_orden_servicio) FROM orden_servicio os2 INNER JOIN tarea t2 ON os2.id_orden_servicio = t2.id_orden_servicio WHERE os2.id_orden = o.id_orden AND os2.estado = 'activo' AND t2.estado_tarea = 'Completado' AND t2.estado = 'activo') as servicios_listos,
+                    (SELECT GROUP_CONCAT(DISTINCT per.nombre SEPARATOR ', ') FROM orden_servicio os3 INNER JOIN tarea t3 ON os3.id_orden_servicio = t3.id_orden_servicio INNER JOIN tarea_mecanico tm3 ON t3.id_tarea = tm3.id_tarea INNER JOIN empleado emp ON tm3.id_empleado = emp.id_empleado INNER JOIN persona per ON emp.id_persona = per.id_persona WHERE os3.id_orden = o.id_orden AND os3.estado = 'activo' AND t3.estado = 'activo' AND tm3.estado = 'activo') as tecnico_principal
                 FROM orden o
                 INNER JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
                 INNER JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
@@ -256,50 +319,72 @@ switch ($action) {
                 LEFT JOIN marca m ON v.id_marca = m.id_marca
                 INNER JOIN orden_estado oe ON o.id_orden = oe.id_orden
                 INNER JOIN estado e ON oe.id_estado = e.id_estado
-                WHERE o.id_sucursal = ? 
+                WHERE o.id_sucursal = ?
                   AND o.estado = 'activo'
                   AND oe.sec_orden_estado = (SELECT MAX(sec_orden_estado) FROM orden_estado WHERE id_orden = o.id_orden)
                   AND e.nombre NOT IN ('Entregado', 'Listo')
                 ORDER BY o.id_orden DESC";
-                
+
         $stmt = $conexion->prepare($sql);
         $stmt->bind_param("i", $id_sucursal_user);
         $stmt->execute();
-        echo json_encode(['success' => true, 'data' => $stmt->get_result()->fetch_all(MYSQLI_ASSOC)]);
+        $res = $stmt->get_result();
+        $rows = $res ? $res->fetch_all(MYSQLI_ASSOC) : [];
+        if ($res) {
+            $res->free();
+        }
+        $stmt->close();
+        echo json_encode(['success' => true, 'data' => $rows]);
         break;
 
     case 'obtener_detalle_orden_completo':
-        $id_o = (int)$_GET['id'];
-        
-        $sql_s = "SELECT s.cantidad, s.precio_estimado AS precio, ts.nombre 
-                  FROM orden_servicio s 
-                  INNER JOIN tipo_servicio ts ON s.id_tipo_servicio = ts.id_tipo_servicio 
+        $id_o = (int)($_GET['id'] ?? 0);
+
+        $sql_s = "SELECT s.cantidad, s.precio_estimado AS precio, ts.nombre
+                  FROM orden_servicio s
+                  INNER JOIN tipo_servicio ts ON s.id_tipo_servicio = ts.id_tipo_servicio
                   WHERE s.id_orden = ?";
         $stmt_s = $conexion->prepare($sql_s);
         $stmt_s->bind_param("i", $id_o);
         $stmt_s->execute();
-        $servicios = $stmt_s->get_result()->fetch_all(MYSQLI_ASSOC);
+        $res_s = $stmt_s->get_result();
+        $servicios = $res_s ? $res_s->fetch_all(MYSQLI_ASSOC) : [];
+        if ($res_s) {
+            $res_s->free();
+        }
+        $stmt_s->close();
 
-        $sql_r = "SELECT r.cantidad, r.precio_base AS precio, ra.nombre, ra.imagen 
-                  FROM orden_repuesto r 
-                  INNER JOIN repuesto_articulo ra ON r.id_articulo = ra.id_articulo 
+        $sql_r = "SELECT r.cantidad, r.precio_base AS precio, ra.nombre, ra.imagen
+                  FROM orden_repuesto r
+                  INNER JOIN repuesto_articulo ra ON r.id_articulo = ra.id_articulo
                   WHERE r.id_orden = ?";
         $stmt_r = $conexion->prepare($sql_r);
         $stmt_r->bind_param("i", $id_o);
         $stmt_r->execute();
-        $repuestos = $stmt_r->get_result()->fetch_all(MYSQLI_ASSOC);
+        $res_r = $stmt_r->get_result();
+        $repuestos = $res_r ? $res_r->fetch_all(MYSQLI_ASSOC) : [];
+        if ($res_r) {
+            $res_r->free();
+        }
+        $stmt_r->close();
 
         $sql_t = "SELECT monto_total FROM orden WHERE id_orden = ?";
         $stmt_t = $conexion->prepare($sql_t);
         $stmt_t->bind_param("i", $id_o);
         $stmt_t->execute();
-        $total = $stmt_t->get_result()->fetch_assoc()['monto_total'];
+        $res_t = $stmt_t->get_result();
+        $row_t = $res_t ? $res_t->fetch_assoc() : null;
+        if ($res_t) {
+            $res_t->free();
+        }
+        $stmt_t->close();
+        $total = $row_t['monto_total'] ?? 0;
 
         echo json_encode([
-            'success' => true, 
-            'servicios' => $servicios, 
+            'success' => true,
+            'servicios' => $servicios,
             'repuestos' => $repuestos,
-            'total' => $total
+            'total' => $total,
         ]);
         break;
 
@@ -307,4 +392,3 @@ switch ($action) {
         echo json_encode(['success' => false, 'message' => 'Acción no válida']);
         break;
 }
-?>

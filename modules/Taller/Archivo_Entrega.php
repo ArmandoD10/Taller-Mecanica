@@ -63,7 +63,7 @@ switch ($action) {
     case 'obtener_items_para_garantia':
         try {
             $id_orden = (int)$_GET['id_orden'];
-            $sqlServ = "SELECT os.sec_serv as id, ts.nombre as descripcion, 'servicio' as tipo 
+            $sqlServ = "SELECT os.id_orden_servicio as id, ts.nombre as descripcion, 'servicio' as tipo 
                         FROM orden_servicio os 
                         JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio 
                         WHERE os.id_orden = $id_orden AND os.estado = 'activo'";
@@ -409,12 +409,18 @@ function obtener_detalle_facturacion($conexion) {
 
 function obtener_servicios_calidad($conexion) {
     $id_orden = (int)($_GET['id_orden'] ?? 0);
-    $sql = "SELECT ap.id_asignacion, ts.nombre 
-            FROM asignacion_personal ap 
-            JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion 
-            JOIN tipo_servicio ts ON ap.id_tipo_servicio = ts.id_tipo_servicio 
-            WHERE ao.id_orden = $id_orden AND ap.estado_asignacion = 'Completado' AND ap.estado = 'activo'";
-    $res = $conexion->query($sql);
+    $sql = "SELECT t.id_tarea, ts.nombre
+            FROM tarea t
+            INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+            INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
+            WHERE os.id_orden = ?
+              AND os.estado = 'activo'
+              AND t.estado_tarea = 'Completado'
+              AND t.estado = 'activo'";
+    $stmt = $conexion->prepare($sql);
+    $stmt->bind_param("i", $id_orden);
+    $stmt->execute();
+    $res = $stmt->get_result();
     echo json_encode(['success' => true, 'data' => $res ? $res->fetch_all(MYSQLI_ASSOC) : []]);
 }
 
@@ -459,9 +465,14 @@ function procesar_calidad($conexion) {
             if (empty($servicios_rechazados)) {
                 throw new Exception("Debe especificar qué servicios serán devueltos a reparación.");
             }
-            foreach ($servicios_rechazados as $id_asig) {
-                $id_asig = (int)$id_asig;
-                $conexion->query("UPDATE asignacion_personal SET estado_asignacion = 'Pendiente' WHERE id_asignacion = $id_asig");
+            $stmtRechT = $conexion->prepare("UPDATE tarea SET estado_tarea = 'Pendiente', fecha_fin_real = NULL WHERE id_tarea = ?");
+            $stmtRechTM = $conexion->prepare("UPDATE tarea_mecanico SET estado_participacion = 'Asignado', fecha_respuesta = NULL WHERE id_tarea = ? AND estado = 'activo'");
+            foreach ($servicios_rechazados as $id_tarea_rech) {
+                $id_tarea_rech = (int)$id_tarea_rech;
+                $stmtRechT->bind_param("i", $id_tarea_rech);
+                $stmtRechT->execute();
+                $stmtRechTM->bind_param("i", $id_tarea_rech);
+                $stmtRechTM->execute();
             }
         }
 
@@ -495,7 +506,7 @@ function procesar_entrega($conexion) {
         }
 
         if (!empty($garantias_asignadas)) {
-            $stmtUpdServ = $conexion->prepare("UPDATE orden_servicio SET id_politica = ?, fecha_vencimiento = ?, kilometraje_vencimiento = ? WHERE sec_serv = ?");
+            $stmtUpdServ = $conexion->prepare("UPDATE orden_servicio SET id_politica = ?, fecha_vencimiento = ?, kilometraje_vencimiento = ? WHERE id_orden_servicio = ?");
             $stmtUpdRep = $conexion->prepare("UPDATE orden_repuesto SET id_politica = ?, fecha_vencimiento = ?, kilometraje_vencimiento = ? WHERE sec_detalle = ?");
 
             foreach ($garantias_asignadas as $g) {

@@ -883,7 +883,7 @@ function abrirModalCalidad(id_orden, vehiculo) {
             data.data.forEach(s => {
                 lista.innerHTML += `
                     <label class="list-group-item d-flex gap-2 align-items-center small py-2" style="cursor: pointer;">
-                        <input class="form-check-input flex-shrink-0 chk-calidad" type="checkbox" value="${s.id_asignacion}">
+                        <input class="form-check-input flex-shrink-0 chk-calidad" type="checkbox" value="${s.id_tarea}">
                         <span class="fw-bold">${s.nombre}</span>
                     </label>
                 `;

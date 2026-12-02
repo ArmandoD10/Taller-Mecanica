@@ -14,57 +14,61 @@ switch ($action) {
 }
 
 function cargar_vehiculos($conexion) {
-    // Buscador inicial: Trae placa, chasis, marca, modelo y el nombre del cliente
-    $sql = "SELECT v.sec_vehiculo, v.placa, v.vin_chasis, m.nombre AS marca, v.modelo, 
+    $sql = "SELECT v.sec_vehiculo, v.placa, v.vin_chasis, m.nombre AS marca, v.modelo,
                    CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS cliente
-            FROM Vehiculo v
-            JOIN Marca m ON v.id_marca = m.id_marca
-            JOIN Cliente c ON v.id_cliente = c.id_cliente
-            JOIN Persona p ON c.id_persona = p.id_persona
+            FROM vehiculo v
+            INNER JOIN marca m ON v.id_marca = m.id_marca
+            INNER JOIN cliente c ON v.id_cliente = c.id_cliente
+            INNER JOIN persona p ON c.id_persona = p.id_persona
             WHERE v.estado = 'activo'";
     $res = $conexion->query($sql);
-    echo json_encode(['success' => true, 'data' => $res->fetch_all(MYSQLI_ASSOC)]);
+    echo json_encode(['success' => true, 'data' => $res ? $res->fetch_all(MYSQLI_ASSOC) : []]);
 }
 
 function buscar_historial($conexion) {
     $id = (int)($_GET['id_vehiculo'] ?? 0);
 
-    // 1. Información General del Vehículo y Propietario
-    $sqlV = "SELECT v.*, m.nombre as marca, col.nombre as color,
-                    CONCAT(p.nombre, ' ', p.apellido_p) as propietario, p.cedula,
-                    (SELECT t.numero FROM Telefono t JOIN Cliente_Telefono ct ON t.id_telefono = ct.id_telefono WHERE ct.id_cliente = c.id_cliente LIMIT 1) as telefono
-             FROM Vehiculo v
-             JOIN Marca m ON v.id_marca = m.id_marca
-             JOIN Color col ON v.id_color = col.id_color
-             JOIN Cliente c ON v.id_cliente = c.id_cliente
-             JOIN Persona p ON c.id_persona = p.id_persona
-             WHERE v.sec_vehiculo = $id";
-    $vehiculo = $conexion->query($sqlV)->fetch_assoc();
+    $sqlV = "SELECT v.*, m.nombre AS marca, col.nombre AS color,
+                    CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS propietario, p.cedula,
+                    (SELECT t.numero FROM telefono t INNER JOIN cliente_telefono ct ON t.id_telefono = ct.id_telefono WHERE ct.id_cliente = c.id_cliente LIMIT 1) AS telefono
+             FROM vehiculo v
+             INNER JOIN marca m ON v.id_marca = m.id_marca
+             INNER JOIN color col ON v.id_color = col.id_color
+             INNER JOIN cliente c ON v.id_cliente = c.id_cliente
+             INNER JOIN persona p ON c.id_persona = p.id_persona
+             WHERE v.sec_vehiculo = ?";
+    $stmtV = $conexion->prepare($sqlV);
+    $stmtV->bind_param("i", $id);
+    $stmtV->execute();
+    $vehiculo = $stmtV->get_result()->fetch_assoc();
 
-    // 2. HISTORIAL "MÉDICO": Todas las órdenes cerradas o en proceso
-    $sqlH = "SELECT o.id_orden, o.fecha_creacion, o.descripcion as falla_reportada, 
-                    o.monto_total, 
-                    rt.notas_hallazgos as diagnostico_tecnico,
-                    ts.nombre as servicio_realizado,
-                    GROUP_CONCAT(DISTINCT CONCAT(per.nombre, ' ', per.apellido_p) SEPARATOR ', ') as mecanicos
-             FROM Orden o
-             JOIN Inspeccion i ON o.id_inspeccion = i.id_inspeccion
-             JOIN Asignacion_Orden ao ON o.id_orden = ao.id_orden
-             JOIN Asignacion_Personal ap ON ao.id_asignacion = ap.id_asignacion
-             JOIN Tipo_Servicio ts ON ap.id_tipo_servicio = ts.id_tipo_servicio
-             LEFT JOIN Registro_Tiempos rt ON ap.id_asignacion = rt.id_asignacion
-             LEFT JOIN Detalle_Asignacion_P dap ON ap.id_asignacion = dap.id_asignacion
-             LEFT JOIN Empleado emp ON dap.id_empleado = emp.id_empleado
-             LEFT JOIN Persona per ON emp.id_persona = per.id_persona
-             WHERE i.id_vehiculo = $id AND ap.estado_asignacion = 'Completado'
-             GROUP BY ap.id_asignacion
+    $sqlH = "SELECT o.id_orden, o.fecha_creacion, o.descripcion AS falla_reportada,
+                    o.monto_total,
+                    GROUP_CONCAT(DISTINCT rt.notas_hallazgos SEPARATOR '; ') AS diagnostico_tecnico,
+                    ts.nombre AS servicio_realizado,
+                    GROUP_CONCAT(DISTINCT CONCAT(per.nombre, ' ', IFNULL(per.apellido_p, '')) SEPARATOR ', ') AS mecanicos
+             FROM orden o
+             INNER JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
+             INNER JOIN orden_servicio os ON o.id_orden = os.id_orden
+             INNER JOIN tarea t ON os.id_orden_servicio = t.id_orden_servicio
+             INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
+             LEFT JOIN registro_tiempos rt ON t.id_tarea = rt.id_tarea AND rt.estado = 'activo'
+             LEFT JOIN tarea_mecanico tm ON t.id_tarea = tm.id_tarea AND tm.estado = 'activo'
+             LEFT JOIN empleado emp ON tm.id_empleado = emp.id_empleado
+             LEFT JOIN persona per ON emp.id_persona = per.id_persona
+             WHERE i.id_vehiculo = ?
+               AND t.estado_tarea = 'Completado'
+               AND t.estado != 'eliminado'
+             GROUP BY t.id_tarea, o.id_orden, o.fecha_creacion, o.descripcion, o.monto_total, ts.nombre
              ORDER BY o.fecha_creacion DESC";
-    
-    $historial = $conexion->query($sqlH)->fetch_all(MYSQLI_ASSOC);
+    $stmtH = $conexion->prepare($sqlH);
+    $stmtH->bind_param("i", $id);
+    $stmtH->execute();
+    $historial = $stmtH->get_result()->fetch_all(MYSQLI_ASSOC);
 
     echo json_encode([
         'success' => true,
         'vehiculo' => $vehiculo,
-        'historial' => $historial
+        'historial' => $historial,
     ]);
 }

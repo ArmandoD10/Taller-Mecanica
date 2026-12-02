@@ -477,7 +477,9 @@ function aprobarCotizacion() {
                     if(res.success) { 
                         Swal.fire('¡Aprobada!', res.message, 'success').then(() => {
                             limpiarConstructor(); 
-                            window.location.href = `../Taller/MInspeccion.php?id_orden=${res.id_orden}`;
+                            window.location.href = res.id_orden
+                                ? `../Taller/MInspeccion.php?id_orden=${res.id_orden}`
+                                : `../Taller/MInspeccion.php?id_cola_inspeccion=${res.id_cola_inspeccion || ''}`;
                         });
                     } else Swal.fire('Error', res.message, 'error');
                 });

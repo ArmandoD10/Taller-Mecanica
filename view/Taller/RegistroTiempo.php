@@ -3,12 +3,30 @@ require("../../layout.php");
 require("../../header.php");
 ?>
 
+<style>
+    .fila-cabecera-orden > td {
+        background-color: #f1f5fb !important;
+        border-top: 2px solid #cbd5e1 !important;
+        border-bottom: 1px solid #cbd5e1 !important;
+    }
+    .fila-cabecera-orden.orden-completada > td {
+        background-color: #f2fbf5 !important;
+        border-top: 2px solid #b7e4c7 !important;
+    }
+    .fila-tarea-orden > td:first-child {
+        border-left: 3px solid #0d6efd;
+    }
+    .fila-tarea-orden.tarea-orden-completada > td:first-child {
+        border-left: 3px solid #198754;
+    }
+</style>
+
 <main class="contenido">
     <div class="container-fluid px-4">
-        <div class="d-flex flex-wrap justify-content-between align-items-center mt-4 mb-4 gap-2">
+        <div class="d-flex flex-wrap justify-content-between align-items-center mt-4 mb-3 gap-2">
             <div>
                 <h2 class="mb-0"><i class="fas fa-stopwatch me-2 text-primary"></i>Gestión de Tiempos y Asignaciones</h2>
-                <small class="text-muted">Control operativo de bahías de Mecánica, asignación inteligente y pausas</small>
+                <small class="text-muted">Control operativo de bahías de Mecánica, horario laborable (08:00–18:00), scoring de 10 métricas y cola de trabajo</small>
             </div>
             <div class="d-flex flex-wrap gap-2">
                 <button class="btn btn-outline-secondary shadow-sm" type="button" onclick="verificarTimeouts(true)" title="Reasignar pendientes con tiempo vencido">
@@ -23,33 +41,125 @@ require("../../header.php");
             </div>
         </div>
 
-        <div class="card shadow-sm border-0 mb-4">
-            <div class="card-body p-0">
-                <div class="table-responsive">
-                    <table class="table table-striped table-hover align-middle mb-0">
-                        <thead class="table-dark">
-                            <tr>
-                                <th class="ps-3">N° Orden</th>
-                                <th>Servicio / Bahía</th>
-                                <th>Mecánicos Asignados</th>
-                                <th>Estado</th>
-                                <th>Inicio</th>
-                                <th>Fin</th>
-                                <th class="text-center" style="min-width: 170px;">Control</th>
-                            </tr>
-                        </thead>
-                        <tbody id="cuerpoTablaAsignaciones"></tbody>
-                    </table>
+        <ul class="nav nav-tabs mb-3 border-bottom" id="tabsTiemposTaller" role="tablist">
+            <li class="nav-item" role="presentation">
+                <button class="nav-link active fw-bold text-dark" id="btn-tab-tareas" data-bs-toggle="tab" data-bs-target="#pane-tareas-piso" type="button" role="tab">
+                    <i class="fas fa-tasks text-primary me-2"></i>Tareas Operativas
+                    <span class="badge bg-primary ms-1" id="badge_total_tareas">0</span>
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link fw-bold text-primary" id="btn-tab-cola" data-bs-toggle="tab" data-bs-target="#pane-cola-trabajo" type="button" role="tab">
+                    <i class="fas fa-layer-group text-warning me-2"></i>Cola de Trabajo
+                    <span class="badge bg-danger ms-1" id="badge_total_cola_trabajo">0</span>
+                </button>
+            </li>
+        </ul>
+
+        <div class="tab-content">
+            <div class="tab-pane fade show active" id="pane-tareas-piso" role="tabpanel">
+                <div class="card shadow-sm border-0 mb-4">
+                    <div class="card-header bg-white py-2 px-3 border-bottom">
+                        <div class="row g-2 align-items-center">
+                            <div class="col-lg-6 col-md-7">
+                                <div class="input-group input-group-sm">
+                                    <span class="input-group-text bg-light"><i class="fas fa-search text-muted"></i></span>
+                                    <input type="text" class="form-control" id="txt_filtro_tareas_orden" placeholder="Filtrar por ORD-X, cliente, vehículo, placa, servicio o mecánico...">
+                                </div>
+                            </div>
+                            <div class="col-lg-3 col-md-5">
+                                <select class="form-select form-select-sm" id="sel_filtro_estado_orden">
+                                    <option value="todas">Todas las órdenes y estados</option>
+                                    <option value="ordenes_activas">Órdenes con tareas pendientes/activas</option>
+                                    <option value="ordenes_completadas">Órdenes 100% completadas</option>
+                                    <option value="En Curso">Tareas En Curso</option>
+                                    <option value="Pendiente">Tareas Pendientes de confirmar</option>
+                                    <option value="En Cola">Tareas En Cola</option>
+                                    <option value="Pausado_Corta">Tareas en Pausa Corta</option>
+                                    <option value="Pausado_Prolongada">Tareas en Pausa Prolongada</option>
+                                    <option value="Listo_Reanudar">Tareas Listo Reanudar (P1)</option>
+                                </select>
+                            </div>
+                            <div class="col-lg-3 col-md-12 text-lg-end d-flex gap-1 justify-content-lg-end">
+                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="cambiarColapsoTodasOrdenes(false)" title="Expandir todas las órdenes">
+                                    <i class="fas fa-expand-alt me-1"></i>Expandir
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary" onclick="cambiarColapsoTodasOrdenes(true)" title="Contraer todas las órdenes">
+                                    <i class="fas fa-compress-alt me-1"></i>Contraer
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="card-body p-0">
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead class="table-dark">
+                                    <tr>
+                                        <th class="ps-3">Tarea / Orden</th>
+                                        <th>Servicio / Bahía</th>
+                                        <th>Mecánicos Asignados</th>
+                                        <th>Estado</th>
+                                        <th>Estimado / Fin Laborable</th>
+                                        <th>Tramo (Inicio / Fin)</th>
+                                        <th class="text-center">Tiempo Real Efectivo</th>
+                                        <th class="text-center" style="min-width: 170px;">Control</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="cuerpoTablaAsignaciones"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="tab-pane fade" id="pane-cola-trabajo" role="tabpanel">
+                <div class="card shadow-sm border-0 mb-4">
+                    <div class="card-header bg-white py-3 d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom">
+                        <div>
+                            <h5 class="mb-0 fw-bold text-dark">
+                                <i class="fas fa-hourglass-half text-warning me-2"></i>Tareas en Espera de Recursos (`cola_trabajo`)
+                            </h5>
+                            <small class="text-muted">Ordenadas por prioridad operativa y antigüedad de ingreso (FIFO dentro de cada prioridad)</small>
+                        </div>
+                        <div class="d-flex gap-2">
+                            <button type="button" class="btn btn-outline-secondary btn-sm fw-bold" onclick="cargarColaTrabajo()">
+                                <i class="fas fa-sync-alt me-1"></i>Actualizar
+                            </button>
+                            <button type="button" class="btn btn-success btn-sm fw-bold shadow-sm" onclick="despacharColaCompleta()">
+                                <i class="fas fa-bolt me-1"></i>Procesar Cola
+                            </button>
+                        </div>
+                    </div>
+                    <div class="card-body p-0">
+                        <div class="table-responsive">
+                            <table class="table table-hover align-middle mb-0">
+                                <thead class="table-light text-uppercase small text-muted">
+                                    <tr>
+                                        <th class="ps-3">#</th>
+                                        <th>Orden / Vehículo</th>
+                                        <th>Servicio</th>
+                                        <th class="text-center">Prioridad</th>
+                                        <th>Motivo de Espera</th>
+                                        <th>Ingreso / Tiempo en Espera</th>
+                                        <th class="text-center">Acciones</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="cuerpoColaTrabajo">
+                                    <tr><td colspan="7" class="text-center py-4 text-muted">Cargando cola de trabajo...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
     </div>
 
     <div class="modal fade" id="modalAsignacionAuto" tabindex="-1" data-bs-backdrop="static">
-        <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable" style="max-width: 94vw;">
             <div class="modal-content border-success border-2 shadow-lg">
                 <div class="modal-header bg-success text-white">
-                    <h5 class="modal-title fw-bold"><i class="fas fa-robot me-2"></i>Motor de Asignación Automática y Scoring</h5>
+                    <h5 class="modal-title fw-bold"><i class="fas fa-robot me-2"></i>Motor de Asignación Automática y Scoring (10 Métricas)</h5>
                     <button type="button" class="btn-close btn-close-white" onclick="cerrarModalUI('modalAsignacionAuto')"></button>
                 </div>
                 <div class="modal-body bg-light">
@@ -94,8 +204,8 @@ require("../../header.php");
                         </div>
 
                         <div class="card border-0 shadow-sm mb-3">
-                            <div class="card-header bg-white fw-bold small d-flex justify-content-between align-items-center">
-                                <span><i class="fas fa-trophy text-warning me-2"></i>Ranking de Candidatos Elegibles (6 Métricas 0–100)</span>
+                            <div class="card-header bg-white fw-bold small d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                <span><i class="fas fa-trophy text-warning me-2"></i>Ranking de Candidatos Elegibles (10 Métricas Ponderadas 0–100)</span>
                                 <span class="text-muted" id="lbl_pesos_regla"></span>
                             </div>
                             <div class="card-body p-0">
@@ -105,12 +215,17 @@ require("../../header.php");
                                             <tr>
                                                 <th>#</th>
                                                 <th class="text-start">Técnico / Especialidades</th>
-                                                <th title="Especialidad">Pe</th>
-                                                <th title="Calidad sin reclamo 90d">Pq</th>
-                                                <th title="Eficiencia en tramos 90d">Pt</th>
-                                                <th title="Equidad carga diaria">Pb</th>
-                                                <th title="Experiencia Marca + Bono">Pm</th>
-                                                <th title="Satisfacción CSAT">Ps</th>
+                                                <th id="th_metrica_pe" data-bs-toggle="tooltip" title="Especialidad Técnica (22%)">Pe</th>
+                                                <th id="th_metrica_pq" data-bs-toggle="tooltip" title="Calidad / Cero Retrabajos 90d (16%)">Pq</th>
+                                                <th id="th_metrica_pt" data-bs-toggle="tooltip" title="Eficiencia en Tiempo Laborable 90d (12%)">Pt</th>
+                                                <th id="th_metrica_pb" data-bs-toggle="tooltip" title="Equidad de Carga Diaria Hoy (10%)">Pb</th>
+                                                <th id="th_metrica_pr" data-bs-toggle="tooltip" title="Experiencia en el Servicio Exacto 180d (9%)">Pr</th>
+                                                <th id="th_metrica_pm" data-bs-toggle="tooltip" title="Experiencia en Marca y Vehículo (8%)">Pm</th>
+                                                <th id="th_metrica_ps" data-bs-toggle="tooltip" title="Satisfacción del Cliente CSAT 90d (8%)">Ps</th>
+                                                <th id="th_metrica_pc" data-bs-toggle="tooltip" title="Confiabilidad Operativa 90d (6%)">Pc</th>
+                                                <th id="th_metrica_ph" data-bs-toggle="tooltip" title="Ajuste a Jornada Laboral Proyectada (5%)">Ph</th>
+                                                <th id="th_metrica_pa" data-bs-toggle="tooltip" title="Constancia Laboral y Antigüedad (4%)">Pa</th>
+                                                <th>Estado</th>
                                                 <th>Inactividad / Sueldo</th>
                                                 <th>Score</th>
                                             </tr>
@@ -148,7 +263,7 @@ require("../../header.php");
                 </div>
                 <form id="formAsignacion">
                     <div class="modal-body bg-light">
-                        <input type="hidden" id="id_asignacion" name="id_asignacion">
+                        <input type="hidden" id="id_tarea" name="id_tarea">
 
                         <div class="row">
                             <div class="col-md-6 mb-3 position-relative">
@@ -209,10 +324,11 @@ require("../../header.php");
 
                         <div class="row">
                             <div class="col-md-12 mb-3 position-relative">
-                                <label class="fw-bold text-dark">Asignar Mecánicos (Depto. Mecánica) <span class="text-danger">*</span></label>
+                                <label class="fw-bold text-dark">Asignar Mecánicos de Piso (`Mecanico` / `Tec. Mecanica`) <span class="text-danger">*</span></label>
+                                <small class="text-muted d-block mb-1">El primer técnico añadido asume el rol <strong>Principal</strong> y los adicionales <strong>Auxiliar</strong> (excluye Asesor Técnico y Gerencia).</small>
                                 <div class="input-group shadow-sm">
                                     <span class="input-group-text bg-white border-secondary"><i class="fas fa-user-cog text-dark"></i></span>
-                                    <input type="text" class="form-control border-secondary border-start-0" id="txt_buscar_empleado" placeholder="Buscar mecánico por nombre..." autocomplete="off">
+                                    <input type="text" class="form-control border-secondary border-start-0" id="txt_buscar_empleado" placeholder="Buscar mecánico de piso por nombre o especialidad..." autocomplete="off">
                                     <button class="btn btn-primary fw-bold px-4" type="button" onclick="agregarMecanicoLista()">
                                         <i class="fas fa-plus me-1"></i> Añadir
                                     </button>
@@ -250,7 +366,7 @@ require("../../header.php");
                             </div>
                             <div class="col-md-6 mb-3">
                                 <label class="fw-bold text-dark">Hora de inicio</label>
-                                <input type="time" class="form-control border-secondary shadow-sm" name="hora_asignacion" id="hora_asignacion" required>
+                                <input type="time" class="form-control border-secondary shadow-sm" name="hora_prog" id="hora_prog" required>
                             </div>
                         </div>
                     </div>
@@ -272,7 +388,7 @@ require("../../header.php");
                 </div>
                 <form id="formPausa">
                     <div class="modal-body bg-light">
-                        <input type="hidden" id="id_asignacion_pausa" name="id_asignacion">
+                        <input type="hidden" id="id_tarea_pausa" name="id_tarea">
 
                         <div class="mb-3">
                             <label class="fw-bold text-dark mb-1">Tipo de Pausa <span class="text-danger">*</span></label>
@@ -327,7 +443,7 @@ require("../../header.php");
                 </div>
                 <form id="formTiempos">
                     <div class="modal-body bg-light">
-                        <input type="hidden" id="id_asignacion_tiempo" name="id_asignacion_tiempo">
+                        <input type="hidden" id="id_tarea_tiempo" name="id_tarea_tiempo">
 
                         <div class="row mb-3 text-center bg-white p-2 rounded border shadow-sm mx-1">
                             <div class="col-6 border-end">
@@ -365,6 +481,6 @@ require("../../header.php");
 
 <script src="/Taller/Taller-Mecanica/bootstrap/js/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-<script src="../../modules/Taller/Scripts_Tiempos.js?v=<?= filemtime(__DIR__ . '/../../modules/Taller/Scripts_Tiempos.js') ?>"></script>
+<script src="../../modules/Taller/Scripts_Tiempos.js?v=<?php echo filemtime(__DIR__ . '/../../modules/Taller/Scripts_Tiempos.js'); ?>"></script>
 </body>
 </html>

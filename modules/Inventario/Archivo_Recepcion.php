@@ -229,11 +229,12 @@ function guardar_recepcion($conexion) {
         $conexion->commit();
         $msgRec = '¡Recepción guardada con éxito por el empleado seleccionado!';
         if (!empty($ordenesReactivadas)) {
-            $msgRec .= ' Se promovieron ' . count($ordenesReactivadas) . " asignación(es) en espera a 'Listo_Reanudar' (Prioridad Urgente).";
+            $msgRec .= ' Se promovieron ' . count($ordenesReactivadas) . " tarea(s) en espera a 'Listo_Reanudar' (Prioridad Urgente).";
         }
         echo json_encode([
             'success' => true,
             'message' => $msgRec,
+            'tareas_listas_reanudar' => $ordenesReactivadas,
             'ordenes_listas_reanudar' => $ordenesReactivadas,
         ]);
 

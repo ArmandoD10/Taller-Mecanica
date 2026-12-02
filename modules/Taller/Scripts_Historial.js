@@ -150,7 +150,7 @@ function verDetalles(id_orden) {
             tbodyS.innerHTML = "";
             if(servicios && servicios.length > 0) {
                 servicios.forEach(s => {
-                    let estadoServ = s.estado_asignacion === 'Completado' 
+                    let estadoServ = s.estado_tarea === 'Completado' 
                         ? '<i class="fas fa-check-circle text-success" title="Completado"></i>' 
                         : '<i class="fas fa-clock text-warning" title="Pendiente/En Curso"></i>';
                     

@@ -65,12 +65,14 @@ require("../../header.php");
                                 <th>Fecha</th>
                                 <th>Vehículo / Placa</th>
                                 <th>Cliente</th>
+                                <th>Asesor Técnico</th>
+                                <th class="text-center">Duración Lab.</th>
                                 <th class="text-center">Estado</th>
                                 <th class="text-end pe-4">Acción</th>
                             </tr>
                         </thead>
                         <tbody id="tbody_historial">
-                            <tr><td colspan="6" class="text-center py-5 text-muted"><div class="spinner-border spinner-border-sm text-primary me-2"></div> Cargando historial...</td></tr>
+                            <tr><td colspan="8" class="text-center py-5 text-muted"><div class="spinner-border spinner-border-sm text-primary me-2"></div> Cargando historial...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -111,6 +113,11 @@ require("../../header.php");
                     <div class="row px-1 mt-1">
                         <div class="col-6"><b>Kilometraje:</b> <span id="det_km" class="fw-bold"></span></div>
                         <div class="col-6 text-end"><b>Nivel Combustible:</b> <span id="det_comb"></span></div>
+                    </div>
+                    <div class="row px-1 mt-1 py-1 bg-light border rounded mx-1">
+                        <div class="col-4"><b>Inicio:</b> <span id="det_hora_inicio">-</span></div>
+                        <div class="col-4 text-center"><b>Fin:</b> <span id="det_hora_fin">-</span></div>
+                        <div class="col-4 text-end"><b>Duración Laborable:</b> <span id="det_duracion" class="fw-bold text-primary">-</span></div>
                     </div>
 
                     <div class="preview-title text-start ps-2 mt-2">ESTADO GENERAL DEL VEHÍCULO</div>
@@ -172,5 +179,5 @@ require("../../header.php");
     </div>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-<script src="/Taller/Taller-Mecanica/modules/Taller/Scripts_HistorialInspeccion.js"></script>
+<script src="/Taller/Taller-Mecanica/bootstrap/js/bootstrap.bundle.min.js"></script>
+<script src="/Taller/Taller-Mecanica/modules/Taller/Scripts_HistorialInspeccion.js?v=<?php echo filemtime(__DIR__ . '/../../modules/Taller/Scripts_HistorialInspeccion.js'); ?>"></script>

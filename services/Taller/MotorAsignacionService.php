@@ -9,40 +9,281 @@ class MotorAsignacionService
         $this->db = $db;
     }
 
-    public function obtenerReglaActiva(): array
+    private function fetchAll(string $sql, string $types = '', array $params = []): array
     {
-        $sql = "SELECT id_regla, w_especialidad, w_calidad, w_eficiencia, w_equidad, w_marca_veh, w_csat,
-                       tope_min_pausa_prol, min_confirmacion
-                FROM regla_scoring
-                WHERE estado = 'activo'
-                ORDER BY id_regla DESC
+        if ($types === '') {
+            $res = $this->db->query($sql);
+            if (!$res) {
+                return [];
+            }
+            $rows = $res->fetch_all(MYSQLI_ASSOC);
+            $res->free();
+            return $rows;
+        }
+
+        $stmt = $this->db->prepare($sql);
+        $res = null;
+        try {
+            $vals = array_values($params);
+            $stmt->bind_param($types, ...$vals);
+            $stmt->execute();
+            $res = $stmt->get_result();
+            return $res ? $res->fetch_all(MYSQLI_ASSOC) : [];
+        } finally {
+            if ($res instanceof mysqli_result) {
+                $res->free();
+            }
+            $stmt->close();
+        }
+    }
+
+    private function fetchOne(string $sql, string $types = '', array $params = []): ?array
+    {
+        $rows = $this->fetchAll($sql, $types, $params);
+        return $rows[0] ?? null;
+    }
+
+    private function executeStatement(string $sql, string $types = '', array $params = []): int
+    {
+        $stmt = $this->db->prepare($sql);
+        try {
+            if ($types !== '') {
+                $vals = array_values($params);
+                $stmt->bind_param($types, ...$vals);
+            }
+            $stmt->execute();
+            return (int)$stmt->insert_id;
+        } finally {
+            $stmt->close();
+        }
+    }
+
+    public function obtenerConfiguracionTaller(int $idSucursal): array
+    {
+        $sql = "SELECT id_config, id_sucursal, tiempo_estimado_inspeccion_min, tope_min_pausa_prol, min_confirmacion
+                FROM configuracion_taller
+                WHERE id_sucursal = ? AND estado = 'activo'
                 LIMIT 1";
-        $res = $this->db->query($sql);
-        if ($res && $row = $res->fetch_assoc()) {
+        $row = $this->fetchOne($sql, "i", [$idSucursal]);
+        if ($row) {
             return [
-                'id_regla' => (int)$row['id_regla'],
-                'w_especialidad' => (float)$row['w_especialidad'],
-                'w_calidad' => (float)$row['w_calidad'],
-                'w_eficiencia' => (float)$row['w_eficiencia'],
-                'w_equidad' => (float)$row['w_equidad'],
-                'w_marca_veh' => (float)$row['w_marca_veh'],
-                'w_csat' => (float)$row['w_csat'],
+                'id_config' => (int)$row['id_config'],
+                'id_sucursal' => (int)$row['id_sucursal'],
+                'tiempo_estimado_inspeccion_min' => (int)$row['tiempo_estimado_inspeccion_min'],
                 'tope_min_pausa_prol' => (int)$row['tope_min_pausa_prol'],
                 'min_confirmacion' => (int)$row['min_confirmacion'],
             ];
         }
 
         return [
-            'id_regla' => null,
-            'w_especialidad' => 0.30,
-            'w_calidad' => 0.20,
-            'w_eficiencia' => 0.15,
-            'w_equidad' => 0.15,
-            'w_marca_veh' => 0.10,
-            'w_csat' => 0.10,
+            'id_config' => null,
+            'id_sucursal' => $idSucursal,
+            'tiempo_estimado_inspeccion_min' => 45,
             'tope_min_pausa_prol' => 60,
             'min_confirmacion' => 15,
         ];
+    }
+
+    public function obtenerReglaActiva(): array
+    {
+        $sql = "SELECT id_regla, w_especialidad, w_calidad, w_eficiencia, w_equidad,
+                       w_exp_servicio, w_marca_veh, w_csat, w_confiabilidad,
+                       w_ajuste_jornada, w_constancia
+                FROM regla_scoring
+                WHERE estado = 'activo'
+                ORDER BY id_regla DESC
+                LIMIT 1";
+        $row = $this->fetchOne($sql);
+        if ($row) {
+            return [
+                'id_regla' => (int)$row['id_regla'],
+                'w_especialidad' => (float)$row['w_especialidad'],
+                'w_calidad' => (float)$row['w_calidad'],
+                'w_eficiencia' => (float)$row['w_eficiencia'],
+                'w_equidad' => (float)$row['w_equidad'],
+                'w_exp_servicio' => (float)$row['w_exp_servicio'],
+                'w_marca_veh' => (float)$row['w_marca_veh'],
+                'w_csat' => (float)$row['w_csat'],
+                'w_confiabilidad' => (float)$row['w_confiabilidad'],
+                'w_ajuste_jornada' => (float)$row['w_ajuste_jornada'],
+                'w_constancia' => (float)$row['w_constancia'],
+            ];
+        }
+
+        return [
+            'id_regla' => null,
+            'w_especialidad' => 0.22,
+            'w_calidad' => 0.16,
+            'w_eficiencia' => 0.12,
+            'w_equidad' => 0.10,
+            'w_exp_servicio' => 0.09,
+            'w_marca_veh' => 0.08,
+            'w_csat' => 0.08,
+            'w_confiabilidad' => 0.06,
+            'w_ajuste_jornada' => 0.05,
+            'w_constancia' => 0.04,
+        ];
+    }
+
+    public function obtenerHorarioDepartamento(string $nombreDepartamento = 'Mecánica'): array
+    {
+        $sql = "SELECT id_departamento, nombre, dias_lab, hora_ini, hora_fin
+                FROM departamento
+                WHERE nombre = ? AND estado = 'activo'
+                LIMIT 1";
+        $row = $this->fetchOne($sql, "s", [$nombreDepartamento]);
+        if ($row) {
+            $horaIni = $row['hora_ini'] ?: '08:00:00';
+            $horaFin = $row['hora_fin'] ?: '18:00:00';
+            [$hI, $mI, $sI] = $this->parsearHora($horaIni, [8, 0, 0]);
+            [$hF, $mF, $sF] = $this->parsearHora($horaFin, [18, 0, 0]);
+            $jornadaMin = intdiv(($hF * 3600 + $mF * 60 + $sF) - ($hI * 3600 + $mI * 60 + $sI), 60);
+
+            return [
+                'id_departamento' => (int)$row['id_departamento'],
+                'nombre' => $row['nombre'],
+                'dias_lab' => max(1, min(7, (int)($row['dias_lab'] ?? 6))),
+                'hora_ini' => $horaIni,
+                'hora_fin' => $horaFin,
+                'jornada_minutos' => $jornadaMin >= 60 ? $jornadaMin : 600,
+            ];
+        }
+
+        return [
+            'id_departamento' => null,
+            'nombre' => $nombreDepartamento,
+            'dias_lab' => 6,
+            'hora_ini' => '08:00:00',
+            'hora_fin' => '18:00:00',
+            'jornada_minutos' => 600,
+        ];
+    }
+
+    public function calcularFechaFinLaborable(DateTime $inicio, int $minutos, array $horarioDepto): DateTime
+    {
+        $diasLab = max(1, min(7, (int)($horarioDepto['dias_lab'] ?? 6)));
+        [$hIni, $mIni, $sIni] = $this->parsearHora($horarioDepto['hora_ini'] ?? '08:00:00', [8, 0, 0]);
+        [$hFin, $mFin, $sFin] = $this->parsearHora($horarioDepto['hora_fin'] ?? '18:00:00', [18, 0, 0]);
+
+        if (($hFin * 3600 + $mFin * 60 + $sFin) <= ($hIni * 3600 + $mIni * 60 + $sIni)) {
+            [$hIni, $mIni, $sIni] = [8, 0, 0];
+            [$hFin, $mFin, $sFin] = [18, 0, 0];
+        }
+
+        $cursor = clone $inicio;
+        $cursor = $this->avanzarASiguienteVentanaLaborable($cursor, $diasLab, $hIni, $mIni, $sIni, $hFin, $mFin, $sFin);
+
+        $segundosRestantes = max(0, $minutos) * 60;
+        if ($segundosRestantes === 0) {
+            return $cursor;
+        }
+
+        $iter = 0;
+        while ($segundosRestantes > 0 && $iter < 1000) {
+            $iter++;
+            $cursor = $this->avanzarASiguienteVentanaLaborable($cursor, $diasLab, $hIni, $mIni, $sIni, $hFin, $mFin, $sFin);
+            $cierreDia = (clone $cursor)->setTime($hFin, $mFin, $sFin);
+            $disponiblesHoy = max(0, $cierreDia->getTimestamp() - $cursor->getTimestamp());
+
+            if ($segundosRestantes <= $disponiblesHoy) {
+                $cursor->modify("+{$segundosRestantes} seconds");
+                $segundosRestantes = 0;
+            } else {
+                $segundosRestantes -= $disponiblesHoy;
+                $cursor->modify('+1 day')->setTime($hIni, $mIni, $sIni);
+            }
+        }
+
+        return $cursor;
+    }
+
+    public function calcularMinutosLaborables(DateTime $inicio, DateTime $fin, array $horarioDepto): int
+    {
+        if ($fin <= $inicio) {
+            return 0;
+        }
+
+        $diasLab = max(1, min(7, (int)($horarioDepto['dias_lab'] ?? 6)));
+        [$hIni, $mIni, $sIni] = $this->parsearHora($horarioDepto['hora_ini'] ?? '08:00:00', [8, 0, 0]);
+        [$hFin, $mFin, $sFin] = $this->parsearHora($horarioDepto['hora_fin'] ?? '18:00:00', [18, 0, 0]);
+
+        if (($hFin * 3600 + $mFin * 60 + $sFin) <= ($hIni * 3600 + $mIni * 60 + $sIni)) {
+            [$hIni, $mIni, $sIni] = [8, 0, 0];
+            [$hFin, $mFin, $sFin] = [18, 0, 0];
+        }
+
+        $tsInicio = $inicio->getTimestamp();
+        $tsFin = $fin->getTimestamp();
+        $dia = (clone $inicio)->setTime(0, 0, 0);
+        $finDia = (clone $fin)->setTime(0, 0, 0);
+
+        $totalSegundos = 0;
+        $iter = 0;
+        while ($dia <= $finDia && $iter < 1000) {
+            $iter++;
+            $dow = (int)$dia->format('N');
+            if ($dow <= $diasLab) {
+                $ventanaIni = (clone $dia)->setTime($hIni, $mIni, $sIni)->getTimestamp();
+                $ventanaFin = (clone $dia)->setTime($hFin, $mFin, $sFin)->getTimestamp();
+
+                $tramoIni = max($tsInicio, $ventanaIni);
+                $tramoFin = min($tsFin, $ventanaFin);
+                if ($tramoFin > $tramoIni) {
+                    $totalSegundos += ($tramoFin - $tramoIni);
+                }
+            }
+            $dia->modify('+1 day');
+        }
+
+        return intdiv($totalSegundos, 60);
+    }
+
+    private function parsearHora(string $hora, array $default): array
+    {
+        $partes = explode(':', trim($hora));
+        if (count($partes) < 2) {
+            return $default;
+        }
+        return [
+            max(0, min(23, (int)$partes[0])),
+            max(0, min(59, (int)$partes[1])),
+            max(0, min(59, (int)($partes[2] ?? 0))),
+        ];
+    }
+
+    private function avanzarASiguienteVentanaLaborable(
+        DateTime $dt,
+        int $diasLab,
+        int $hIni,
+        int $mIni,
+        int $sIni,
+        int $hFin,
+        int $mFin,
+        int $sFin
+    ): DateTime {
+        $cursor = clone $dt;
+        for ($i = 0; $i < 14; $i++) {
+            $dow = (int)$cursor->format('N');
+            if ($dow > $diasLab) {
+                $cursor->modify('+1 day')->setTime($hIni, $mIni, $sIni);
+                continue;
+            }
+
+            $apertura = (clone $cursor)->setTime($hIni, $mIni, $sIni);
+            $cierre = (clone $cursor)->setTime($hFin, $mFin, $sFin);
+
+            if ($cursor < $apertura) {
+                return $apertura;
+            }
+            if ($cursor >= $cierre) {
+                $cursor->modify('+1 day')->setTime($hIni, $mIni, $sIni);
+                continue;
+            }
+
+            return $cursor;
+        }
+
+        return $cursor;
     }
 
     public function obtenerContextoServicioOrden(int $idOrden, int $idTipoServicio): array
@@ -50,24 +291,26 @@ class MotorAsignacionService
         $sqlOrd = "SELECT o.id_orden,
                           IFNULL(o.id_sucursal, i.id_sucursal) AS id_sucursal,
                           o.id_inspeccion,
-                          i.id_empleado AS id_inspector,
                           i.id_vehiculo,
                           v.id_marca,
                           IFNULL(m.nombre, '') AS marca_nombre,
                           CONCAT(IFNULL(m.nombre, ''), ' ', IFNULL(v.modelo, ''), ' [', IFNULL(v.placa, ''), ']') AS vehiculo_desc,
-                          IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) AS cliente_nombre
+                          IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) AS cliente_nombre,
+                          os.id_orden_servicio,
+                          os.precio_estimado
                    FROM orden o
                    INNER JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
                    INNER JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
                    LEFT JOIN marca m ON v.id_marca = m.id_marca
                    INNER JOIN cliente c ON v.id_cliente = c.id_cliente
                    INNER JOIN persona p ON c.id_persona = p.id_persona
+                   LEFT JOIN orden_servicio os
+                          ON os.id_orden = o.id_orden
+                         AND os.id_tipo_servicio = ?
+                         AND os.estado = 'activo'
                    WHERE o.id_orden = ? AND o.estado != 'eliminado'
                    LIMIT 1";
-        $stmtOrd = $this->db->prepare($sqlOrd);
-        $stmtOrd->bind_param("i", $idOrden);
-        $stmtOrd->execute();
-        $orden = $stmtOrd->get_result()->fetch_assoc();
+        $orden = $this->fetchOne($sqlOrd, "ii", [$idTipoServicio, $idOrden]);
         if (!$orden) {
             throw new Exception("Orden ORD-$idOrden no encontrada o inactiva.");
         }
@@ -77,30 +320,18 @@ class MotorAsignacionService
                     FROM tipo_servicio
                     WHERE id_tipo_servicio = ?
                     LIMIT 1";
-        $stmtServ = $this->db->prepare($sqlServ);
-        $stmtServ->bind_param("i", $idTipoServicio);
-        $stmtServ->execute();
-        $servicio = $stmtServ->get_result()->fetch_assoc();
+        $servicio = $this->fetchOne($sqlServ, "i", [$idTipoServicio]);
         if (!$servicio) {
             throw new Exception("Tipo de servicio #$idTipoServicio no encontrado.");
         }
 
-        $sqlDep = "SELECT id_departamento,
-                          GREATEST(60, TIMESTAMPDIFF(MINUTE, IFNULL(hora_ini, '08:00:00'), IFNULL(hora_fin, '18:00:00'))) AS jornada_minutos
-                   FROM departamento
-                   WHERE nombre = 'Mecánica' AND estado = 'activo'
-                   LIMIT 1";
-        $resDep = $this->db->query($sqlDep);
-        $dep = ($resDep && $resDep->num_rows > 0) ? $resDep->fetch_assoc() : ['id_departamento' => null, 'jornada_minutos' => 600];
+        $horarioDepto = $this->obtenerHorarioDepartamento('Mecánica');
 
         $sqlEsp = "SELECT se.id_especialidad, esp.nombre, se.es_obligatoria, se.cantidad_mecanicos, se.es_indivisible
                    FROM servicio_especialidad se
                    INNER JOIN especialidad esp ON se.id_especialidad = esp.id_especialidad
                    WHERE se.id_tipo_servicio = ? AND esp.estado = 'activo'";
-        $stmtEsp = $this->db->prepare($sqlEsp);
-        $stmtEsp->bind_param("i", $idTipoServicio);
-        $stmtEsp->execute();
-        $rowsEsp = $stmtEsp->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rowsEsp = $this->fetchAll($sqlEsp, "i", [$idTipoServicio]);
 
         $obligatorias = [];
         $opcionales = [];
@@ -130,11 +361,18 @@ class MotorAsignacionService
             }
         }
 
+        $precioServicio = $orden['precio_estimado'] !== null
+            ? (float)$orden['precio_estimado']
+            : (float)$servicio['precio'];
+
+        $minutosEstimados = (int)$servicio['minutos_estimados'];
+        $finEstimadoProyectado = $this->calcularFechaFinLaborable(new DateTime(), $minutosEstimados, $horarioDepto);
+
         return [
             'id_orden' => (int)$orden['id_orden'],
+            'id_orden_servicio' => $orden['id_orden_servicio'] !== null ? (int)$orden['id_orden_servicio'] : null,
             'id_sucursal' => (int)($orden['id_sucursal'] ?: 1),
             'id_inspeccion' => (int)$orden['id_inspeccion'],
-            'id_inspector' => (int)($orden['id_inspector'] ?? 0),
             'id_vehiculo' => (int)$orden['id_vehiculo'],
             'id_marca' => (int)($orden['id_marca'] ?? 0),
             'marca_nombre' => $orden['marca_nombre'],
@@ -143,10 +381,13 @@ class MotorAsignacionService
             'id_tipo_servicio' => (int)$servicio['id_tipo_servicio'],
             'nombre_servicio' => $servicio['nombre'],
             'tiempo_estimado' => $servicio['tiempo_estimado'],
-            'minutos_estimados' => (int)$servicio['minutos_estimados'],
-            'precio_servicio' => (float)$servicio['precio'],
-            'id_departamento_mecanica' => $dep['id_departamento'] ? (int)$dep['id_departamento'] : null,
-            'jornada_minutos' => (int)$dep['jornada_minutos'],
+            'minutos_estimados' => $minutosEstimados,
+            'fecha_fin_estimada_proyectada' => $finEstimadoProyectado->format('Y-m-d H:i:s'),
+            'fecha_fin_estimada_proyectada_fmt' => $finEstimadoProyectado->format('d/m/Y h:i A'),
+            'precio_servicio' => $precioServicio,
+            'id_departamento_mecanica' => $horarioDepto['id_departamento'],
+            'jornada_minutos' => (int)$horarioDepto['jornada_minutos'],
+            'horario_departamento' => $horarioDepto,
             'especialidades_obligatorias' => $obligatorias,
             'especialidades_opcionales' => $opcionales,
             'especialidades_todas' => $todas,
@@ -156,52 +397,53 @@ class MotorAsignacionService
         ];
     }
 
-    public function buscarBahiasDisponiblesMecanica(int $idSucursal, ?int $idOrdenActual = null): array
-    {
+    public function buscarBahiasDisponiblesMecanica(
+        int $idSucursal,
+        ?int $idOrdenActual = null,
+        bool $forUpdate = false
+    ): array {
         $bahias = [];
+        $lockClause = $forUpdate ? ' FOR UPDATE' : '';
 
         if ($idOrdenActual !== null && $idOrdenActual > 0) {
-            $sqlPropia = "SELECT b.id_bahia, b.descripcion, b.estado_bahia, 1 AS reutilizada
-                          FROM taller t
-                          INNER JOIN bahia b ON t.id_bahia = b.id_bahia
+            $sqlPropia = "SELECT b.id_bahia, b.descripcion, b.estado_bahia
+                          FROM bahia b
                           INNER JOIN departamento d ON b.id_departamento = d.id_departamento
-                          WHERE t.id_orden = ?
-                            AND t.estado = 'activo'
-                            AND b.id_sucursal = ?
+                          WHERE b.id_sucursal = ?
                             AND b.estado = 'activo'
                             AND b.estado_bahia != 'Mantenimiento'
                             AND d.nombre = 'Mecánica'
                             AND d.estado = 'activo'
-                            AND (
-                                b.estado_bahia = 'Disponible'
-                                OR EXISTS (
-                                    SELECT 1
-                                    FROM asignacion_orden ao0
-                                    INNER JOIN asignacion_personal ap0 ON ao0.id_asignacion = ap0.id_asignacion
-                                    WHERE ao0.id_orden = t.id_orden
-                                      AND ao0.estado = 'activo'
-                                      AND ap0.estado = 'activo'
-                                      AND ap0.estado_asignacion IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
-                                )
+                            AND EXISTS (
+                                SELECT 1
+                                FROM tarea t0
+                                INNER JOIN orden_servicio os0 ON t0.id_orden_servicio = os0.id_orden_servicio
+                                WHERE t0.id_bahia = b.id_bahia
+                                  AND os0.id_orden = ?
+                                  AND os0.estado = 'activo'
+                                  AND t0.estado = 'activo'
+                                  AND t0.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
                             )
                             AND NOT EXISTS (
                                 SELECT 1
-                                FROM taller t2
-                                INNER JOIN asignacion_orden ao2 ON t2.id_orden = ao2.id_orden AND ao2.estado = 'activo'
-                                INNER JOIN asignacion_personal ap2 ON ao2.id_asignacion = ap2.id_asignacion AND ap2.estado = 'activo'
+                                FROM tarea t2
+                                INNER JOIN orden_servicio os2 ON t2.id_orden_servicio = os2.id_orden_servicio
                                 WHERE t2.id_bahia = b.id_bahia
-                                  AND t2.id_orden != ?
+                                  AND os2.id_orden != ?
                                   AND t2.estado = 'activo'
-                                  AND ap2.estado_asignacion IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                                  AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
                             )
-                          LIMIT 1";
-            $stmtP = $this->db->prepare($sqlPropia);
-            $stmtP->bind_param("iii", $idOrdenActual, $idSucursal, $idOrdenActual);
-            $stmtP->execute();
-            if ($propia = $stmtP->get_result()->fetch_assoc()) {
-                $propia['id_bahia'] = (int)$propia['id_bahia'];
-                $propia['reutilizada'] = true;
-                $bahias[$propia['id_bahia']] = $propia;
+                          ORDER BY b.id_bahia ASC
+                          LIMIT 1" . $lockClause;
+            $propia = $this->fetchOne($sqlPropia, "iii", [$idSucursal, $idOrdenActual, $idOrdenActual]);
+            if ($propia) {
+                $idB = (int)$propia['id_bahia'];
+                $bahias[$idB] = [
+                    'id_bahia' => $idB,
+                    'descripcion' => $propia['descripcion'],
+                    'estado_bahia' => $propia['estado_bahia'],
+                    'reutilizada' => true,
+                ];
             }
         }
 
@@ -215,19 +457,14 @@ class MotorAsignacionService
                         AND d.estado = 'activo'
                         AND NOT EXISTS (
                             SELECT 1
-                            FROM taller t
-                            INNER JOIN asignacion_orden ao ON t.id_orden = ao.id_orden AND ao.estado = 'activo'
-                            INNER JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion AND ap.estado = 'activo'
+                            FROM tarea t
                             WHERE t.id_bahia = b.id_bahia
                               AND t.estado = 'activo'
-                              AND ap.estado_asignacion IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                              AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
                         )
-                      ORDER BY b.id_bahia ASC";
-        $stmtL = $this->db->prepare($sqlLibres);
-        $stmtL->bind_param("i", $idSucursal);
-        $stmtL->execute();
-        $resL = $stmtL->get_result();
-        while ($row = $resL->fetch_assoc()) {
+                      ORDER BY b.id_bahia ASC" . $lockClause;
+        $rowsLibres = $this->fetchAll($sqlLibres, "i", [$idSucursal]);
+        foreach ($rowsLibres as $row) {
             $idB = (int)$row['id_bahia'];
             if (!isset($bahias[$idB])) {
                 $bahias[$idB] = [
@@ -245,11 +482,12 @@ class MotorAsignacionService
     public function evaluarCandidatos(
         int $idOrden,
         int $idTipoServicio,
-        ?int $idAsignacionExcluir = null,
+        ?int $idTareaExcluir = null,
         array $empleadosExcluidos = []
     ): array {
         $regla = $this->obtenerReglaActiva();
         $ctx = $this->obtenerContextoServicioOrden($idOrden, $idTipoServicio);
+        $config = $this->obtenerConfiguracionTaller($ctx['id_sucursal']);
         $bahias = $this->buscarBahiasDisponiblesMecanica($ctx['id_sucursal'], $idOrden);
         $mapaExcluidos = array_fill_keys(array_map('intval', $empleadosExcluidos), true);
 
@@ -257,11 +495,16 @@ class MotorAsignacionService
                            CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS nombre_completo,
                            pu.nombre AS puesto,
                            s.sueldo,
-                           e.fecha_creacion
+                           e.fecha_creacion,
+                           MIN(es.fecha_inicio) AS fecha_inicio_sucursal
                     FROM empleado e
                     INNER JOIN persona p ON e.id_persona = p.id_persona
-                    INNER JOIN puesto pu ON e.id_puesto = pu.id_puesto AND pu.estado = 'activo'
-                    INNER JOIN departamento d ON pu.id_departamento = d.id_departamento AND d.nombre = 'Mecánica' AND d.estado = 'activo'
+                    INNER JOIN puesto pu ON e.id_puesto = pu.id_puesto
+                        AND pu.estado = 'activo'
+                        AND pu.nombre IN ('Mecanico', 'Tec. Mecanica')
+                    INNER JOIN departamento d ON pu.id_departamento = d.id_departamento
+                        AND d.nombre = 'Mecánica'
+                        AND d.estado = 'activo'
                     INNER JOIN sueldo s ON e.id_sueldo = s.id_sueldo
                     INNER JOIN empleado_sucursal es ON e.id_empleado = es.id_empleado
                     WHERE e.estado = 'activo'
@@ -269,28 +512,33 @@ class MotorAsignacionService
                       AND es.estado = 'activo'
                       AND (es.fecha_fin IS NULL OR es.fecha_fin >= CURDATE())
                     GROUP BY e.id_empleado, p.nombre, p.apellido_p, pu.nombre, s.sueldo, e.fecha_creacion";
-        $stmtBase = $this->db->prepare($sqlBase);
-        $stmtBase->bind_param("i", $ctx['id_sucursal']);
-        $stmtBase->execute();
-        $empleados = $stmtBase->get_result()->fetch_all(MYSQLI_ASSOC);
+        $empleados = $this->fetchAll($sqlBase, "i", [$ctx['id_sucursal']]);
 
         $candidatos = [];
         $descartados = [];
-        $excluirId = $idAsignacionExcluir ?? 0;
+        $excluirId = $idTareaExcluir ?? 0;
 
         if ($excluirId > 0) {
-            $stmtRech = $this->db->prepare("SELECT id_empleado FROM detalle_asignacion_p WHERE id_asignacion = ? AND estado = 'inactivo'");
-            $stmtRech->bind_param("i", $excluirId);
-            $stmtRech->execute();
-            $resRech = $stmtRech->get_result();
-            while ($rr = $resRech->fetch_assoc()) {
+            $rowsRech = $this->fetchAll(
+                "SELECT id_empleado
+                 FROM tarea_mecanico
+                 WHERE id_tarea = ?
+                   AND estado_participacion IN ('Rechazado', 'Timeout')",
+                "i",
+                [$excluirId]
+            );
+            foreach ($rowsRech as $rr) {
                 $mapaExcluidos[(int)$rr['id_empleado']] = true;
             }
         }
 
+        $descartadosPorEspecialidad = 0;
+        $descartadosPorDisponibilidad = 0;
+
         foreach ($empleados as $emp) {
             $idEmp = (int)$emp['id_empleado'];
             if (isset($mapaExcluidos[$idEmp])) {
+                $descartadosPorDisponibilidad++;
                 $descartados[] = [
                     'id_empleado' => $idEmp,
                     'nombre_completo' => trim($emp['nombre_completo']),
@@ -300,9 +548,14 @@ class MotorAsignacionService
                 continue;
             }
 
-            $filtro = $this->evaluarFiltroDuroEmpleado($idEmp, $ctx, $regla, $excluirId);
+            $filtro = $this->evaluarFiltroDuroEmpleado($idEmp, $ctx, $config, $excluirId);
 
             if (!$filtro['elegible']) {
+                if (!empty($filtro['por_especialidad'])) {
+                    $descartadosPorEspecialidad++;
+                } else {
+                    $descartadosPorDisponibilidad++;
+                }
                 $descartados[] = [
                     'id_empleado' => $idEmp,
                     'nombre_completo' => trim($emp['nombre_completo']),
@@ -312,7 +565,14 @@ class MotorAsignacionService
                 continue;
             }
 
-            $metricas = $this->calcularMetricasCandidato($idEmp, $emp, $filtro['especialidades_empleado'], $ctx, $regla);
+            $metricas = $this->calcularMetricasCandidato(
+                $idEmp,
+                $emp,
+                $filtro['especialidades_empleado'],
+                $filtro['especialidades_nombres'],
+                $ctx,
+                $regla
+            );
             $candidatos[] = array_merge([
                 'id_empleado' => $idEmp,
                 'nombre_completo' => trim($emp['nombre_completo']),
@@ -353,25 +613,41 @@ class MotorAsignacionService
         $elegibleAsignar = $hayBahia && $cumpleCupo;
 
         $motivoBloqueo = null;
+        $motivoEsperaCola = null;
         if (!$hayBahia) {
             $motivoBloqueo = "No hay bahías disponibles del departamento Mecánica en esta sucursal.";
+            $motivoEsperaCola = 'Sin Bahia Mecanica';
         } elseif (!$cumpleCupo) {
+            if ($ctx['tiene_obligatoria'] && $descartadosPorEspecialidad > 0 && $descartadosPorDisponibilidad === 0) {
+                $motivoEsperaCola = 'Sin Especialista';
+            } elseif ($ctx['tiene_obligatoria'] && !$this->existeEspecialistaEnSucursal($ctx['id_sucursal'], array_keys($ctx['especialidades_obligatorias']))) {
+                $motivoEsperaCola = 'Sin Especialista';
+            } else {
+                $motivoEsperaCola = $ctx['tiene_obligatoria'] && $descartadosPorEspecialidad > 0
+                    ? 'Sin Especialista'
+                    : 'Sin Mecanico Disponible';
+            }
             $motivoBloqueo = $ctx['es_indivisible']
                 ? "El servicio es indivisible y requiere {$cantRequerida} mecánicos elegibles (disponibles: " . count($candidatos) . ")."
-                : "Ningún mecánico de Mecánica supera el filtro duro de disponibilidad o especialidad.";
+                : ($motivoEsperaCola === 'Sin Especialista'
+                    ? "No hay especialista disponible con la especialidad obligatoria requerida."
+                    : "Ningún mecánico de piso supera el filtro duro de disponibilidad.");
         }
 
         $topSeleccionar = $elegibleAsignar ? min($cantRequerida, count($candidatos)) : 0;
         foreach ($candidatos as $idx => &$cand) {
             $cand['posicion'] = $idx + 1;
             $cand['seleccionado'] = ($idx < $topSeleccionar);
+            $cand['rol_sugerido'] = ($idx === 0) ? 'Principal' : 'Auxiliar';
         }
         unset($cand);
 
         return [
             'elegible_asignar' => $elegibleAsignar,
             'motivo_bloqueo' => $motivoBloqueo,
+            'motivo_espera_cola' => $motivoEsperaCola,
             'regla' => $regla,
+            'configuracion' => $config,
             'contexto' => $ctx,
             'bahia_sugerida' => $bahias[0] ?? null,
             'bahias_disponibles' => $bahias,
@@ -380,8 +656,42 @@ class MotorAsignacionService
         ];
     }
 
-    private function evaluarFiltroDuroEmpleado(int $idEmpleado, array $ctx, array $regla, int $excluirAsignacion): array
+    private function existeEspecialistaEnSucursal(int $idSucursal, array $idsEspObligatorias): bool
     {
+        if (empty($idsEspObligatorias)) {
+            return true;
+        }
+        $placeholders = implode(',', array_fill(0, count($idsEspObligatorias), '?'));
+        $types = 'i' . str_repeat('i', count($idsEspObligatorias)) . 'i';
+        $sql = "SELECT e.id_empleado
+                FROM empleado e
+                INNER JOIN puesto pu ON e.id_puesto = pu.id_puesto
+                    AND pu.estado = 'activo'
+                    AND pu.nombre IN ('Mecanico', 'Tec. Mecanica')
+                INNER JOIN departamento d ON pu.id_departamento = d.id_departamento
+                    AND d.nombre = 'Mecánica'
+                    AND d.estado = 'activo'
+                INNER JOIN empleado_sucursal es ON e.id_empleado = es.id_empleado
+                    AND es.id_sucursal = ?
+                    AND es.estado = 'activo'
+                    AND (es.fecha_fin IS NULL OR es.fecha_fin >= CURDATE())
+                INNER JOIN empleado_especialidad ee ON e.id_empleado = ee.id_empleado
+                    AND ee.estado = 'activo'
+                    AND ee.id_especialidad IN ($placeholders)
+                WHERE e.estado = 'activo'
+                GROUP BY e.id_empleado
+                HAVING COUNT(DISTINCT ee.id_especialidad) >= ?
+                LIMIT 1";
+        $params = array_merge([$idSucursal], $idsEspObligatorias, [count($idsEspObligatorias)]);
+        return $this->fetchOne($sql, $types, $params) !== null;
+    }
+
+    private function evaluarFiltroDuroEmpleado(
+        int $idEmpleado,
+        array $ctx,
+        array $config,
+        int $excluirTarea
+    ): array {
         $sqlPerm = "SELECT 1
                     FROM permiso_empleado
                     WHERE id_empleado = ?
@@ -389,69 +699,66 @@ class MotorAsignacionService
                       AND (fecha_inicio IS NULL OR fecha_inicio <= CURDATE())
                       AND (fecha_fin IS NULL OR fecha_fin >= CURDATE())
                     LIMIT 1";
-        $stmtPerm = $this->db->prepare($sqlPerm);
-        $stmtPerm->bind_param("i", $idEmpleado);
-        $stmtPerm->execute();
-        if ($stmtPerm->get_result()->num_rows > 0) {
-            return ['elegible' => false, 'motivo' => 'Permiso activo en la fecha actual'];
+        if ($this->fetchOne($sqlPerm, "i", [$idEmpleado]) !== null) {
+            return ['elegible' => false, 'motivo' => 'Permiso activo en la fecha actual', 'por_especialidad' => false];
         }
 
-        $sqlBloq = "SELECT ap.estado_asignacion, ts.nombre AS servicio
-                    FROM detalle_asignacion_p dap
-                    INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                    INNER JOIN tipo_servicio ts ON ap.id_tipo_servicio = ts.id_tipo_servicio
-                    WHERE dap.id_empleado = ?
-                      AND dap.estado = 'activo'
-                      AND ap.estado = 'activo'
-                      AND ap.id_asignacion != ?
-                      AND ap.estado_asignacion IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Listo_Reanudar')
+        $sqlBloq = "SELECT t.estado_tarea, ts.nombre AS servicio
+                    FROM tarea_mecanico tm
+                    INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                    INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                    INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
+                    WHERE tm.id_empleado = ?
+                      AND tm.estado = 'activo'
+                      AND t.estado = 'activo'
+                      AND t.id_tarea != ?
+                      AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Listo_Reanudar')
                     LIMIT 1";
-        $stmtBloq = $this->db->prepare($sqlBloq);
-        $stmtBloq->bind_param("ii", $idEmpleado, $excluirAsignacion);
-        $stmtBloq->execute();
-        if ($rowBloq = $stmtBloq->get_result()->fetch_assoc()) {
+        $rowBloq = $this->fetchOne($sqlBloq, "ii", [$idEmpleado, $excluirTarea]);
+        if ($rowBloq) {
             return [
                 'elegible' => false,
-                'motivo' => "Ocupado en estado {$rowBloq['estado_asignacion']} ({$rowBloq['servicio']})",
+                'motivo' => "Ocupado en estado {$rowBloq['estado_tarea']} ({$rowBloq['servicio']})",
+                'por_especialidad' => false,
             ];
         }
 
         $sqlTiempoAbierto = "SELECT 1
                              FROM registro_tiempos rt
-                             INNER JOIN asignacion_personal ap ON rt.id_asignacion = ap.id_asignacion
-                             INNER JOIN detalle_asignacion_p dap ON ap.id_asignacion = dap.id_asignacion
-                             WHERE dap.id_empleado = ?
-                               AND dap.estado = 'activo'
-                               AND ap.estado = 'activo'
-                               AND ap.id_asignacion != ?
+                             INNER JOIN tarea t ON rt.id_tarea = t.id_tarea
+                             INNER JOIN tarea_mecanico tm ON t.id_tarea = tm.id_tarea
+                             WHERE tm.id_empleado = ?
+                               AND tm.estado = 'activo'
+                               AND t.estado = 'activo'
+                               AND t.id_tarea != ?
                                AND rt.estado = 'activo'
                                AND rt.hora_fin IS NULL
                              LIMIT 1";
-        $stmtTA = $this->db->prepare($sqlTiempoAbierto);
-        $stmtTA->bind_param("ii", $idEmpleado, $excluirAsignacion);
-        $stmtTA->execute();
-        if ($stmtTA->get_result()->num_rows > 0) {
-            return ['elegible' => false, 'motivo' => 'Posee un tramo de tiempo abierto (hora_fin IS NULL)'];
-        }
-
-        $sqlPausaProl = "SELECT ap.id_asignacion
-                         FROM detalle_asignacion_p dap
-                         INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                         WHERE dap.id_empleado = ?
-                           AND dap.estado = 'activo'
-                           AND ap.estado = 'activo'
-                           AND ap.id_asignacion != ?
-                           AND ap.estado_asignacion = 'Pausado_Prolongada'
-                         LIMIT 1";
-        $stmtPP = $this->db->prepare($sqlPausaProl);
-        $stmtPP->bind_param("ii", $idEmpleado, $excluirAsignacion);
-        $stmtPP->execute();
-        $enPausaProlongada = $stmtPP->get_result()->num_rows > 0;
-
-        if ($enPausaProlongada && $ctx['minutos_estimados'] > (int)$regla['tope_min_pausa_prol']) {
+        if ($this->fetchOne($sqlTiempoAbierto, "ii", [$idEmpleado, $excluirTarea]) !== null) {
             return [
                 'elegible' => false,
-                'motivo' => "Liberado por pausa prolongada: servicio de {$ctx['minutos_estimados']} min excede tope de {$regla['tope_min_pausa_prol']} min",
+                'motivo' => 'Posee un tramo de tiempo abierto (hora_fin IS NULL)',
+                'por_especialidad' => false,
+            ];
+        }
+
+        $sqlPausaProl = "SELECT t.id_tarea
+                         FROM tarea_mecanico tm
+                         INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                         WHERE tm.id_empleado = ?
+                           AND tm.estado = 'activo'
+                           AND t.estado = 'activo'
+                           AND t.id_tarea != ?
+                           AND t.estado_tarea = 'Pausado_Prolongada'
+                         LIMIT 1";
+        $enPausaProlongada = $this->fetchOne($sqlPausaProl, "ii", [$idEmpleado, $excluirTarea]) !== null;
+
+        $topePausaProl = (int)$config['tope_min_pausa_prol'];
+        if ($enPausaProlongada && $ctx['minutos_estimados'] > $topePausaProl) {
+            return [
+                'elegible' => false,
+                'motivo' => "Liberado por pausa prolongada: servicio de {$ctx['minutos_estimados']} min excede tope de {$topePausaProl} min",
+                'por_especialidad' => false,
             ];
         }
 
@@ -459,14 +766,11 @@ class MotorAsignacionService
                    FROM empleado_especialidad ee
                    INNER JOIN especialidad esp ON ee.id_especialidad = esp.id_especialidad
                    WHERE ee.id_empleado = ? AND ee.estado = 'activo' AND esp.estado = 'activo'";
-        $stmtEsp = $this->db->prepare($sqlEsp);
-        $stmtEsp->bind_param("i", $idEmpleado);
-        $stmtEsp->execute();
-        $resEsp = $stmtEsp->get_result();
+        $rowsEsp = $this->fetchAll($sqlEsp, "i", [$idEmpleado]);
 
         $empEspIds = [];
         $empEspNombres = [];
-        while ($r = $resEsp->fetch_assoc()) {
+        foreach ($rowsEsp as $r) {
             $idE = (int)$r['id_especialidad'];
             $empEspIds[$idE] = true;
             $empEspNombres[$idE] = $r['nombre'];
@@ -477,6 +781,7 @@ class MotorAsignacionService
                 return [
                     'elegible' => false,
                     'motivo' => "Falta especialidad obligatoria: {$infoObl['nombre']}",
+                    'por_especialidad' => true,
                 ];
             }
         }
@@ -486,27 +791,58 @@ class MotorAsignacionService
             'en_pausa_prolongada' => $enPausaProlongada,
             'especialidades_empleado' => $empEspIds,
             'especialidades_nombres' => $empEspNombres,
+            'por_especialidad' => false,
         ];
     }
 
-    private function calcularMetricasCandidato(int $idEmp, array $empRow, array $empEspIds, array $ctx, array $regla): array
-    {
-        $mEspecialidad = $this->calcularMetricaEspecialidad($empEspIds, $ctx);
+    private function calcularMetricasCandidato(
+        int $idEmp,
+        array $empRow,
+        array $empEspIds,
+        array $empEspNombres,
+        array $ctx,
+        array $regla
+    ): array {
+        $mEspecialidad = $this->calcularMetricaEspecialidad($empEspIds, $empEspNombres, $ctx);
         $calidadInfo = $this->calcularMetricaCalidad($idEmp);
         $eficienciaInfo = $this->calcularMetricaEficiencia($idEmp);
-        $equidadInfo = $this->calcularMetricaEquidad($idEmp, $ctx['jornada_minutos']);
-        $experienciaInfo = $this->calcularMetricaExperiencia($idEmp, $ctx);
+        $equidadInfo = $this->calcularMetricaEquidad($idEmp, $ctx['jornada_minutos'], $ctx['horario_departamento']);
+        $expServicioInfo = $this->calcularMetricaExpServicio($idEmp, $ctx['id_tipo_servicio']);
+        $marcaInfo = $this->calcularMetricaMarcaVehiculo($idEmp, $ctx);
         $csatInfo = $this->calcularMetricaCsat($idEmp);
+        $confiabilidadInfo = $this->calcularMetricaConfiabilidad($idEmp);
+        $ajusteJornadaInfo = $this->calcularMetricaAjusteJornada(
+            $ctx['minutos_estimados'],
+            $eficienciaInfo['ratio'],
+            $ctx['horario_departamento']
+        );
+        $constanciaInfo = $this->calcularMetricaConstancia(
+            $idEmp,
+            $ctx['id_sucursal'],
+            $empRow['fecha_inicio_sucursal'] ?? null
+        );
         $inactividadInfo = $this->obtenerInactividad($idEmp, $empRow['fecha_creacion']);
 
         $mCalidad = $calidadInfo['puntaje'];
         $mEficiencia = $eficienciaInfo['puntaje'];
         $mEquidad = $equidadInfo['puntaje'];
-        $mExperiencia = $experienciaInfo['puntaje'];
+        $mExpServicio = $expServicioInfo['puntaje'];
+        $mMarcaVeh = $marcaInfo['puntaje'];
         $mCsat = $csatInfo['puntaje'];
+        $mConfiabilidad = $confiabilidadInfo['puntaje'];
+        $mAjusteJornada = $ajusteJornadaInfo['puntaje'];
+        $mConstancia = $constanciaInfo['puntaje'];
 
-        $sumaPesos = $regla['w_especialidad'] + $regla['w_calidad'] + $regla['w_eficiencia']
-                   + $regla['w_equidad'] + $regla['w_marca_veh'] + $regla['w_csat'];
+        $sumaPesos = $regla['w_especialidad']
+                   + $regla['w_calidad']
+                   + $regla['w_eficiencia']
+                   + $regla['w_equidad']
+                   + $regla['w_exp_servicio']
+                   + $regla['w_marca_veh']
+                   + $regla['w_csat']
+                   + $regla['w_confiabilidad']
+                   + $regla['w_ajuste_jornada']
+                   + $regla['w_constancia'];
         if ($sumaPesos <= 0) {
             $sumaPesos = 1.0;
         }
@@ -516,8 +852,12 @@ class MotorAsignacionService
             ($mCalidad * $regla['w_calidad']) +
             ($mEficiencia * $regla['w_eficiencia']) +
             ($mEquidad * $regla['w_equidad']) +
-            ($mExperiencia * $regla['w_marca_veh']) +
-            ($mCsat * $regla['w_csat'])
+            ($mExpServicio * $regla['w_exp_servicio']) +
+            ($mMarcaVeh * $regla['w_marca_veh']) +
+            ($mCsat * $regla['w_csat']) +
+            ($mConfiabilidad * $regla['w_confiabilidad']) +
+            ($mAjusteJornada * $regla['w_ajuste_jornada']) +
+            ($mConstancia * $regla['w_constancia'])
         ) / $sumaPesos;
 
         return [
@@ -527,96 +867,124 @@ class MotorAsignacionService
                 'Pq' => round($mCalidad, 2),
                 'Pt' => round($mEficiencia, 2),
                 'Pb' => round($mEquidad, 2),
-                'Pm' => round($mExperiencia, 2),
+                'Pr' => round($mExpServicio, 2),
+                'Pm' => round($mMarcaVeh, 2),
                 'Ps' => round($mCsat, 2),
+                'Pc' => round($mConfiabilidad, 2),
+                'Ph' => round($mAjusteJornada, 2),
+                'Pa' => round($mConstancia, 2),
                 'especialidad' => round($mEspecialidad, 2),
                 'calidad' => round($mCalidad, 2),
                 'eficiencia' => round($mEficiencia, 2),
                 'equidad' => round($mEquidad, 2),
-                'experiencia_marca' => round($mExperiencia, 2),
+                'experiencia_servicio' => round($mExpServicio, 2),
+                'experiencia_marca' => round($mMarcaVeh, 2),
                 'csat' => round($mCsat, 2),
+                'confiabilidad' => round($mConfiabilidad, 2),
+                'ajuste_jornada' => round($mAjusteJornada, 2),
+                'constancia' => round($mConstancia, 2),
             ],
             'detalle_metricas' => [
                 'reclamos_90d' => $calidadInfo['reclamos_90d'],
                 'completados_90d' => $calidadInfo['completados_90d'],
                 'ratio_eficiencia' => $eficienciaInfo['ratio'],
+                'minutos_estimados_90d' => $eficienciaInfo['minutos_estimados_90d'],
+                'minutos_reales_90d' => $eficienciaInfo['minutos_reales_90d'],
                 'minutos_trabajados_hoy' => $equidadInfo['minutos_hoy'],
                 'jornada_minutos' => $ctx['jornada_minutos'],
-                'trabajos_marca' => $experienciaInfo['trabajos_marca'],
-                'fue_inspector' => $experienciaInfo['fue_inspector'],
-                'atendio_vehiculo_antes' => $experienciaInfo['atendio_vehiculo_antes'],
+                'exitos_servicio_180d' => $expServicioInfo['exitos_180d'],
+                'total_servicio_180d' => $expServicioInfo['total_180d'],
+                'trabajos_marca' => $marcaInfo['trabajos_marca'],
+                'atendio_vehiculo_antes' => $marcaInfo['atendio_vehiculo_antes'],
                 'respuestas_csat' => $csatInfo['total_respuestas'],
+                'confirmadas_90d' => $confiabilidadInfo['confirmadas_90d'],
+                'rechazos_timeouts_90d' => $confiabilidadInfo['fallidas_90d'],
+                'pausas_cortas_90d' => $confiabilidadInfo['pausas_cortas_90d'],
+                'duracion_ajustada_min' => $ajusteJornadaInfo['duracion_ajustada_min'],
+                'minutos_restantes_hoy' => $ajusteJornadaInfo['minutos_restantes_hoy'],
+                'meses_antiguedad' => $constanciaInfo['meses_activos'],
+                'dias_permiso_90d' => $constanciaInfo['dias_permiso_90d'],
             ],
             'segundos_inactivo' => $inactividadInfo['segundos'],
             'ultimo_cierre' => $inactividadInfo['ultimo_cierre'],
         ];
     }
 
-    private function calcularMetricaEspecialidad(array $empEspIds, array $ctx): float
+    private function calcularMetricaEspecialidad(array $empEspIds, array $empEspNombres, array $ctx): float
     {
         $todas = $ctx['especialidades_todas'];
+        $poseeMecanicaGeneral = false;
+        foreach ($empEspNombres as $idE => $nombreEsp) {
+            $norm = strtr(
+                mb_strtolower(trim($nombreEsp), 'UTF-8'),
+                ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u']
+            );
+            if ($idE === 1 || $norm === 'mecanica general') {
+                $poseeMecanicaGeneral = true;
+                break;
+            }
+        }
+
         if (empty($todas)) {
+            return $poseeMecanicaGeneral ? 75.0 : 0.0;
+        }
+
+        $coincidenciasExactas = 0;
+        foreach ($todas as $idEsp => $_) {
+            if (isset($empEspIds[$idEsp])) {
+                $coincidenciasExactas++;
+            }
+        }
+
+        if ($coincidenciasExactas === count($todas)) {
             return 100.0;
         }
 
-        $obl = $ctx['especialidades_obligatorias'];
-        $opt = $ctx['especialidades_opcionales'];
-
-        if (!empty($obl) && !empty($opt)) {
-            $matchOpt = 0;
-            foreach ($opt as $idOpt => $_) {
-                if (isset($empEspIds[$idOpt])) {
-                    $matchOpt++;
-                }
-            }
-            return 70.0 + (($matchOpt / count($opt)) * 30.0);
+        if ($coincidenciasExactas > 0 && !$ctx['tiene_obligatoria']) {
+            return 100.0;
         }
 
-        $match = 0;
-        foreach ($todas as $idEsp => $_) {
-            if (isset($empEspIds[$idEsp])) {
-                $match++;
-            }
+        if (!$ctx['tiene_obligatoria'] && $poseeMecanicaGeneral) {
+            return 75.0;
         }
 
-        return ($match / count($todas)) * 100.0;
+        return 0.0;
     }
 
     private function calcularMetricaCalidad(int $idEmp): array
     {
         $sqlReclamos = "SELECT COUNT(DISTINCT rg.id_reclamo) AS reclamos
                         FROM reclamo_garantia rg
-                        INNER JOIN orden_servicio os ON rg.id_item_afectado = os.sec_serv
-                        INNER JOIN asignacion_orden ao ON os.id_orden = ao.id_orden AND ao.estado = 'activo'
-                        INNER JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion
-                            AND ap.id_tipo_servicio = os.id_tipo_servicio
-                            AND ap.estado_asignacion = 'Completado'
-                            AND ap.estado = 'activo'
-                        INNER JOIN detalle_asignacion_p dap ON ap.id_asignacion = dap.id_asignacion
-                            AND dap.estado = 'activo'
-                        WHERE dap.id_empleado = ?
+                        INNER JOIN orden_servicio os ON rg.id_item_afectado = os.id_orden_servicio
+                        INNER JOIN tarea t ON t.id_orden_servicio = os.id_orden_servicio
+                            AND t.estado_tarea = 'Completado'
+                            AND t.estado = 'activo'
+                        INNER JOIN tarea_mecanico tm ON tm.id_tarea = t.id_tarea
+                            AND tm.estado = 'activo'
+                            AND tm.estado_participacion = 'Completado'
+                        WHERE tm.id_empleado = ?
                           AND rg.tipo_item = 'servicio'
                           AND rg.estado_reclamo = 'Aprobado'
                           AND rg.estado = 'activo'
                           AND rg.fecha_reclamo >= DATE_SUB(NOW(), INTERVAL 90 DAY)";
-        $stmtR = $this->db->prepare($sqlReclamos);
-        $stmtR->bind_param("i", $idEmp);
-        $stmtR->execute();
-        $reclamos = (int)($stmtR->get_result()->fetch_assoc()['reclamos'] ?? 0);
+        $rowR = $this->fetchOne($sqlReclamos, "i", [$idEmp]);
+        $reclamos = (int)($rowR['reclamos'] ?? 0);
 
-        $sqlComp = "SELECT COUNT(DISTINCT ap.id_asignacion) AS total
-                    FROM detalle_asignacion_p dap
-                    INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                    LEFT JOIN registro_tiempos rt ON ap.id_asignacion = rt.id_asignacion AND rt.estado = 'activo'
-                    WHERE dap.id_empleado = ?
-                      AND dap.estado = 'activo'
-                      AND ap.estado = 'activo'
-                      AND ap.estado_asignacion = 'Completado'
-                      AND IFNULL(rt.hora_fin, ap.fecha_asignacion) >= DATE_SUB(NOW(), INTERVAL 90 DAY)";
-        $stmtC = $this->db->prepare($sqlComp);
-        $stmtC->bind_param("i", $idEmp);
-        $stmtC->execute();
-        $completados = (int)($stmtC->get_result()->fetch_assoc()['total'] ?? 0);
+        $sqlComp = "SELECT COUNT(DISTINCT t.id_tarea) AS total
+                    FROM tarea_mecanico tm
+                    INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                    WHERE tm.id_empleado = ?
+                      AND tm.estado = 'activo'
+                      AND tm.estado_participacion = 'Completado'
+                      AND t.estado = 'activo'
+                      AND t.estado_tarea = 'Completado'
+                      AND COALESCE(t.fecha_fin_real, t.fecha_asignacion) >= DATE_SUB(NOW(), INTERVAL 90 DAY)";
+        $rowC = $this->fetchOne($sqlComp, "i", [$idEmp]);
+        $completados = (int)($rowC['total'] ?? 0);
+
+        if ($completados === 0 && $reclamos === 0) {
+            return ['puntaje' => 85.0, 'reclamos_90d' => 0, 'completados_90d' => 0];
+        }
 
         if ($reclamos === 0) {
             return ['puntaje' => 100.0, 'reclamos_90d' => 0, 'completados_90d' => $completados];
@@ -636,130 +1004,173 @@ class MotorAsignacionService
 
     private function calcularMetricaEficiencia(int $idEmp): array
     {
-        $sql = "SELECT ap.id_asignacion,
-                       GREATEST(60, TIME_TO_SEC(IFNULL(ts.tiempo_estimado, '00:30:00'))) AS seg_estimados,
-                       SUM(GREATEST(1, TIMESTAMPDIFF(SECOND, rt.hora_inicio, rt.hora_fin))) AS seg_reales
-                FROM detalle_asignacion_p dap
-                INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                INNER JOIN tipo_servicio ts ON ap.id_tipo_servicio = ts.id_tipo_servicio
-                INNER JOIN registro_tiempos rt ON ap.id_asignacion = rt.id_asignacion
-                WHERE dap.id_empleado = ?
-                  AND dap.estado = 'activo'
-                  AND ap.estado = 'activo'
-                  AND ap.estado_asignacion = 'Completado'
-                  AND rt.estado = 'activo'
-                  AND rt.hora_inicio IS NOT NULL
-                  AND rt.hora_fin IS NOT NULL
-                GROUP BY ap.id_asignacion, ts.tiempo_estimado
-                HAVING MAX(rt.hora_fin) >= DATE_SUB(NOW(), INTERVAL 90 DAY)";
-        $stmt = $this->db->prepare($sql);
-        $stmt->bind_param("i", $idEmp);
-        $stmt->execute();
-        $res = $stmt->get_result();
+        $sql = "SELECT IFNULL(SUM(t.tiempo_estimado_min), 0) AS min_estimados,
+                       IFNULL(SUM(t.tiempo_real_min), 0) AS min_reales
+                FROM tarea_mecanico tm
+                INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                WHERE tm.id_empleado = ?
+                  AND tm.estado = 'activo'
+                  AND tm.estado_participacion = 'Completado'
+                  AND t.estado = 'activo'
+                  AND t.estado_tarea = 'Completado'
+                  AND t.tiempo_real_min > 0
+                  AND COALESCE(t.fecha_fin_real, t.fecha_asignacion) >= DATE_SUB(NOW(), INTERVAL 90 DAY)";
+        $row = $this->fetchOne($sql, "i", [$idEmp]);
 
-        $totalEstimado = 0.0;
-        $totalReal = 0.0;
-        while ($row = $res->fetch_assoc()) {
-            $totalEstimado += (float)$row['seg_estimados'];
-            $totalReal += (float)$row['seg_reales'];
-        }
+        $totalEstimado = (float)($row['min_estimados'] ?? 0);
+        $totalReal = (float)($row['min_reales'] ?? 0);
 
         if ($totalReal <= 0) {
-            return ['puntaje' => 75.0, 'ratio' => null];
+            return [
+                'puntaje' => 80.0,
+                'ratio' => null,
+                'minutos_estimados_90d' => 0,
+                'minutos_reales_90d' => 0,
+            ];
         }
 
         $ratio = $totalEstimado / $totalReal;
-        if ($ratio >= 1.0) {
-            $puntaje = min(100.0, 85.0 + (($ratio - 1.0) / 0.25) * 15.0);
-        } else {
-            $puntaje = max(0.0, $ratio * 85.0);
-        }
+        $puntaje = max(0.0, min(100.0, 100.0 * $ratio));
 
-        return ['puntaje' => $puntaje, 'ratio' => round($ratio, 2)];
+        return [
+            'puntaje' => $puntaje,
+            'ratio' => round($ratio, 3),
+            'minutos_estimados_90d' => (int)$totalEstimado,
+            'minutos_reales_90d' => (int)$totalReal,
+        ];
     }
 
-    private function calcularMetricaEquidad(int $idEmp, int $jornadaMinutos): array
+    private function calcularMetricaEquidad(int $idEmp, int $jornadaMinutos, array $horarioDepto): array
     {
-        $sql = "SELECT IFNULL(SUM(
-                    GREATEST(0, TIMESTAMPDIFF(
-                        SECOND,
-                        GREATEST(rt.hora_inicio, TIMESTAMP(CURDATE(), '00:00:00')),
-                        IFNULL(rt.hora_fin, NOW())
-                    ))
-                ), 0) AS seg_hoy
-                FROM detalle_asignacion_p dap
-                INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                INNER JOIN registro_tiempos rt ON ap.id_asignacion = rt.id_asignacion
-                WHERE dap.id_empleado = ?
-                  AND dap.estado = 'activo'
-                  AND ap.estado = 'activo'
+        $sql = "SELECT rt.hora_inicio, IFNULL(rt.hora_fin, NOW()) AS hora_fin_ef
+                FROM tarea_mecanico tm
+                INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                INNER JOIN registro_tiempos rt ON t.id_tarea = rt.id_tarea
+                WHERE tm.id_empleado = ?
+                  AND tm.estado = 'activo'
+                  AND t.estado = 'activo'
                   AND rt.estado = 'activo'
                   AND rt.hora_inicio IS NOT NULL
-                  AND IFNULL(rt.hora_fin, NOW()) >= TIMESTAMP(CURDATE(), '00:00:00')";
-        $stmt = $this->db->prepare($sql);
-        $stmt->bind_param("i", $idEmp);
-        $stmt->execute();
-        $segHoy = (float)($stmt->get_result()->fetch_assoc()['seg_hoy'] ?? 0);
-        $minHoy = $segHoy / 60.0;
+                  AND IFNULL(rt.hora_fin, NOW()) >= TIMESTAMP(CURDATE(), '00:00:00')
+                  AND rt.hora_inicio <= TIMESTAMP(CURDATE(), '23:59:59')";
+        $rows = $this->fetchAll($sql, "i", [$idEmp]);
+
+        $inicioHoy = new DateTime('today 00:00:00');
+        $finHoy = new DateTime('today 23:59:59');
+        $minHoy = 0;
+
+        foreach ($rows as $row) {
+            $ini = new DateTime($row['hora_inicio']);
+            $fin = new DateTime($row['hora_fin_ef']);
+            if ($ini < $inicioHoy) {
+                $ini = clone $inicioHoy;
+            }
+            if ($fin > $finHoy) {
+                $fin = clone $finHoy;
+            }
+            $minHoy += $this->calcularMinutosLaborables($ini, $fin, $horarioDepto);
+        }
+
+        if ($minHoy <= 0) {
+            return ['puntaje' => 100.0, 'minutos_hoy' => 0];
+        }
 
         $jornada = max(60, $jornadaMinutos);
         $puntaje = max(0.0, min(100.0, (1.0 - ($minHoy / $jornada)) * 100.0));
 
         return [
             'puntaje' => $puntaje,
-            'minutos_hoy' => round($minHoy, 1),
+            'minutos_hoy' => $minHoy,
         ];
     }
 
-    private function calcularMetricaExperiencia(int $idEmp, array $ctx): array
+    private function calcularMetricaExpServicio(int $idEmp, int $idTipoServicio): array
+    {
+        $sql = "SELECT COUNT(DISTINCT t.id_tarea) AS total_180d,
+                       COUNT(DISTINCT CASE WHEN rg.id_reclamo IS NULL THEN t.id_tarea END) AS exitos_180d
+                FROM tarea_mecanico tm
+                INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                LEFT JOIN reclamo_garantia rg
+                       ON rg.id_item_afectado = os.id_orden_servicio
+                      AND rg.tipo_item = 'servicio'
+                      AND rg.estado_reclamo = 'Aprobado'
+                      AND rg.estado = 'activo'
+                WHERE tm.id_empleado = ?
+                  AND tm.estado = 'activo'
+                  AND tm.estado_participacion = 'Completado'
+                  AND t.estado = 'activo'
+                  AND t.estado_tarea = 'Completado'
+                  AND os.id_tipo_servicio = ?
+                  AND COALESCE(t.fecha_fin_real, t.fecha_asignacion) >= DATE_SUB(NOW(), INTERVAL 180 DAY)";
+        $row = $this->fetchOne($sql, "ii", [$idEmp, $idTipoServicio]);
+
+        $total = (int)($row['total_180d'] ?? 0);
+        $exitos = (int)($row['exitos_180d'] ?? 0);
+
+        if ($total === 0) {
+            return ['puntaje' => 50.0, 'exitos_180d' => 0, 'total_180d' => 0];
+        }
+
+        $puntaje = min(100.0, 40.0 + (12.0 * $exitos));
+        return [
+            'puntaje' => $puntaje,
+            'exitos_180d' => $exitos,
+            'total_180d' => $total,
+        ];
+    }
+
+    private function calcularMetricaMarcaVehiculo(int $idEmp, array $ctx): array
     {
         $trabajosMarca = 0;
         if ($ctx['id_marca'] > 0) {
-            $sqlMarca = "SELECT COUNT(DISTINCT ap.id_asignacion) AS total
-                         FROM detalle_asignacion_p dap
-                         INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                         INNER JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion AND ao.estado = 'activo'
-                         INNER JOIN orden o ON ao.id_orden = o.id_orden AND o.estado != 'eliminado'
+            $sqlMarca = "SELECT COUNT(DISTINCT t.id_tarea) AS total
+                         FROM tarea_mecanico tm
+                         INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                         INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                         INNER JOIN orden o ON os.id_orden = o.id_orden AND o.estado != 'eliminado'
                          INNER JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
                          INNER JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
-                         WHERE dap.id_empleado = ?
-                           AND dap.estado = 'activo'
-                           AND ap.estado = 'activo'
-                           AND ap.estado_asignacion = 'Completado'
+                         WHERE tm.id_empleado = ?
+                           AND tm.estado = 'activo'
+                           AND tm.estado_participacion = 'Completado'
+                           AND t.estado = 'activo'
+                           AND t.estado_tarea = 'Completado'
                            AND v.id_marca = ?";
-            $stmtM = $this->db->prepare($sqlMarca);
-            $stmtM->bind_param("ii", $idEmp, $ctx['id_marca']);
-            $stmtM->execute();
-            $trabajosMarca = (int)($stmtM->get_result()->fetch_assoc()['total'] ?? 0);
+            $rowM = $this->fetchOne($sqlMarca, "ii", [$idEmp, $ctx['id_marca']]);
+            $trabajosMarca = (int)($rowM['total'] ?? 0);
         }
 
-        $fueInspector = ($ctx['id_inspector'] > 0 && $idEmp === $ctx['id_inspector']);
-
         $sqlVeh = "SELECT 1
-                   FROM detalle_asignacion_p dap
-                   INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                   INNER JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion AND ao.estado = 'activo'
-                   INNER JOIN orden o ON ao.id_orden = o.id_orden AND o.estado != 'eliminado'
+                   FROM tarea_mecanico tm
+                   INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                   INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                   INNER JOIN orden o ON os.id_orden = o.id_orden AND o.estado != 'eliminado'
                    INNER JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
-                   WHERE dap.id_empleado = ?
-                     AND dap.estado = 'activo'
-                     AND ap.estado = 'activo'
-                     AND ap.estado_asignacion = 'Completado'
+                   WHERE tm.id_empleado = ?
+                     AND tm.estado = 'activo'
+                     AND tm.estado_participacion = 'Completado'
+                     AND t.estado = 'activo'
+                     AND t.estado_tarea = 'Completado'
                      AND i.id_vehiculo = ?
                      AND o.id_orden != ?
                    LIMIT 1";
-        $stmtV = $this->db->prepare($sqlVeh);
-        $stmtV->bind_param("iii", $idEmp, $ctx['id_vehiculo'], $ctx['id_orden']);
-        $stmtV->execute();
-        $atendioAntes = $stmtV->get_result()->num_rows > 0;
+        $atendioAntes = $this->fetchOne($sqlVeh, "iii", [$idEmp, $ctx['id_vehiculo'], $ctx['id_orden']]) !== null;
 
-        $baseMarca = min(85.0, $trabajosMarca * 17.0);
-        $bono = ($fueInspector || $atendioAntes) ? 15.0 : 0.0;
+        if ($trabajosMarca === 0 && !$atendioAntes) {
+            return [
+                'puntaje' => 50.0,
+                'trabajos_marca' => 0,
+                'atendio_vehiculo_antes' => false,
+            ];
+        }
+
+        $baseMarca = min(85.0, 50.0 + ($trabajosMarca * 7.0));
+        $bono = $atendioAntes ? 15.0 : 0.0;
 
         return [
             'puntaje' => min(100.0, $baseMarca + $bono),
             'trabajos_marca' => $trabajosMarca,
-            'fue_inspector' => $fueInspector,
             'atendio_vehiculo_antes' => $atendioAntes,
         ];
     }
@@ -771,25 +1182,24 @@ class MotorAsignacionService
                 INNER JOIN encuesta_pregunta ep ON erd.id_pregunta = ep.id_pregunta
                 INNER JOIN encuesta_resultado_master erm ON erd.id_resultado_master = erm.id_resultado_master
                 WHERE ep.tipo_respuesta IN ('Escala', 'Si/No')
+                  AND erm.fecha_registro >= DATE_SUB(NOW(), INTERVAL 90 DAY)
                   AND EXISTS (
                       SELECT 1
-                      FROM asignacion_orden ao
-                      INNER JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion
-                      INNER JOIN detalle_asignacion_p dap ON ap.id_asignacion = dap.id_asignacion
-                      WHERE ao.id_orden = erm.id_orden
-                        AND ao.estado = 'activo'
-                        AND ap.estado = 'activo'
-                        AND ap.estado_asignacion = 'Completado'
-                        AND dap.estado = 'activo'
-                        AND dap.id_empleado = ?
+                      FROM orden_servicio os
+                      INNER JOIN tarea t ON os.id_orden_servicio = t.id_orden_servicio
+                      INNER JOIN tarea_mecanico tm ON t.id_tarea = tm.id_tarea
+                      WHERE os.id_orden = erm.id_orden
+                        AND os.estado = 'activo'
+                        AND t.estado = 'activo'
+                        AND t.estado_tarea = 'Completado'
+                        AND tm.estado = 'activo'
+                        AND tm.estado_participacion = 'Completado'
+                        AND tm.id_empleado = ?
                   )";
-        $stmt = $this->db->prepare($sql);
-        $stmt->bind_param("i", $idEmp);
-        $stmt->execute();
-        $res = $stmt->get_result();
+        $rows = $this->fetchAll($sql, "i", [$idEmp]);
 
         $valores = [];
-        while ($row = $res->fetch_assoc()) {
+        foreach ($rows as $row) {
             $raw = trim((string)($row['valor_respuesta'] ?? ''));
             if ($raw === '') {
                 continue;
@@ -811,7 +1221,7 @@ class MotorAsignacionService
         }
 
         if (empty($valores)) {
-            return ['puntaje' => 75.0, 'total_respuestas' => 0];
+            return ['puntaje' => 80.0, 'total_respuestas' => 0];
         }
 
         return [
@@ -820,21 +1230,163 @@ class MotorAsignacionService
         ];
     }
 
+    private function calcularMetricaConfiabilidad(int $idEmp): array
+    {
+        $sqlPart = "SELECT SUM(CASE WHEN tm.estado_participacion IN ('Confirmado', 'Completado') THEN 1 ELSE 0 END) AS confirmadas,
+                           SUM(CASE WHEN tm.estado_participacion IN ('Rechazado', 'Timeout') THEN 1 ELSE 0 END) AS fallidas
+                    FROM tarea_mecanico tm
+                    WHERE tm.id_empleado = ?
+                      AND tm.estado != 'eliminado'
+                      AND COALESCE(tm.fecha_respuesta, tm.fecha_asignacion) >= DATE_SUB(NOW(), INTERVAL 90 DAY)";
+        $rowP = $this->fetchOne($sqlPart, "i", [$idEmp]);
+
+        $confirmadas = (int)($rowP['confirmadas'] ?? 0);
+        $fallidas = (int)($rowP['fallidas'] ?? 0);
+        $totalEval = $confirmadas + $fallidas;
+
+        $sqlPausas = "SELECT COUNT(rt.id_tiempo) AS pausas_cortas
+                      FROM registro_tiempos rt
+                      INNER JOIN tarea t ON rt.id_tarea = t.id_tarea
+                      INNER JOIN tarea_mecanico tm ON t.id_tarea = tm.id_tarea
+                      WHERE tm.id_empleado = ?
+                        AND tm.estado = 'activo'
+                        AND rt.estado = 'activo'
+                        AND rt.tipo_pausa = 'Corta'
+                        AND rt.fecha_creacion >= DATE_SUB(NOW(), INTERVAL 90 DAY)";
+        $rowC = $this->fetchOne($sqlPausas, "i", [$idEmp]);
+        $pausasCortas = (int)($rowC['pausas_cortas'] ?? 0);
+
+        $base = ($totalEval === 0)
+            ? 85.0
+            : (($confirmadas / $totalEval) * 100.0);
+
+        $penalizacionPausas = min(25.0, $pausasCortas * 3.0);
+        $puntaje = max(0.0, min(100.0, $base - $penalizacionPausas));
+
+        return [
+            'puntaje' => $puntaje,
+            'confirmadas_90d' => $confirmadas,
+            'fallidas_90d' => $fallidas,
+            'pausas_cortas_90d' => $pausasCortas,
+        ];
+    }
+
+    private function calcularMetricaAjusteJornada(
+        int $minutosEstimados,
+        ?float $ratioEficiencia,
+        array $horarioDepto
+    ): array {
+        $ritmo = ($ratioEficiencia !== null && $ratioEficiencia > 0)
+            ? max(0.4, min(2.0, $ratioEficiencia))
+            : 1.0;
+        $duracionAjustada = max(1.0, $minutosEstimados / $ritmo);
+
+        $ahora = new DateTime();
+        $diasLab = max(1, min(7, (int)($horarioDepto['dias_lab'] ?? 6)));
+        [$hIni, $mIni, $sIni] = $this->parsearHora($horarioDepto['hora_ini'] ?? '08:00:00', [8, 0, 0]);
+        [$hFin, $mFin, $sFin] = $this->parsearHora($horarioDepto['hora_fin'] ?? '18:00:00', [18, 0, 0]);
+
+        $dow = (int)$ahora->format('N');
+        $aperturaHoy = (clone $ahora)->setTime($hIni, $mIni, $sIni);
+        $cierreHoy = (clone $ahora)->setTime($hFin, $mFin, $sFin);
+
+        if ($dow > $diasLab || $ahora >= $cierreHoy) {
+            return [
+                'puntaje' => 100.0,
+                'duracion_ajustada_min' => round($duracionAjustada, 1),
+                'minutos_restantes_hoy' => 0,
+            ];
+        }
+
+        $inicioEfectivo = $ahora < $aperturaHoy ? $aperturaHoy : $ahora;
+        $minRestantesHoy = max(0.0, ($cierreHoy->getTimestamp() - $inicioEfectivo->getTimestamp()) / 60.0);
+
+        if ($duracionAjustada <= $minRestantesHoy) {
+            $puntaje = 100.0;
+        } else {
+            $puntaje = max(0.0, min(100.0, ($minRestantesHoy / $duracionAjustada) * 100.0));
+        }
+
+        return [
+            'puntaje' => $puntaje,
+            'duracion_ajustada_min' => round($duracionAjustada, 1),
+            'minutos_restantes_hoy' => (int)round($minRestantesHoy),
+        ];
+    }
+
+    private function calcularMetricaConstancia(int $idEmp, int $idSucursal, ?string $fechaInicioSuc): array
+    {
+        if (!$fechaInicioSuc) {
+            $rowFI = $this->fetchOne(
+                "SELECT MIN(fecha_inicio) AS fi
+                 FROM empleado_sucursal
+                 WHERE id_empleado = ? AND id_sucursal = ? AND estado = 'activo'",
+                "ii",
+                [$idEmp, $idSucursal]
+            );
+            $fechaInicioSuc = $rowFI['fi'] ?? null;
+        }
+
+        $mesesActivos = 0.0;
+        if ($fechaInicioSuc) {
+            $hoy = new DateTime('today');
+            $inicio = new DateTime($fechaInicioSuc);
+            if ($inicio <= $hoy) {
+                $dias = (int)$inicio->diff($hoy)->days;
+                $mesesActivos = round($dias / 30.4375, 2);
+            }
+        }
+
+        $sqlPerm = "SELECT IFNULL(fecha_inicio, CURDATE()) AS fi,
+                           IFNULL(fecha_fin, CURDATE()) AS ff
+                    FROM permiso_empleado
+                    WHERE id_empleado = ?
+                      AND estado = 'activo'
+                      AND IFNULL(fecha_fin, CURDATE()) >= DATE_SUB(CURDATE(), INTERVAL 90 DAY)
+                      AND IFNULL(fecha_inicio, CURDATE()) <= CURDATE()";
+        $rowsP = $this->fetchAll($sqlPerm, "i", [$idEmp]);
+
+        $ventanaIni = new DateTime('today -90 days');
+        $hoy = new DateTime('today');
+        $diasPermiso = 0;
+
+        foreach ($rowsP as $rp) {
+            $iniP = new DateTime($rp['fi']);
+            $finP = new DateTime($rp['ff']);
+            if ($iniP < $ventanaIni) {
+                $iniP = clone $ventanaIni;
+            }
+            if ($finP > $hoy) {
+                $finP = clone $hoy;
+            }
+            if ($finP >= $iniP) {
+                $diasPermiso += ((int)$iniP->diff($finP)->days + 1);
+            }
+        }
+
+        $base = $fechaInicioSuc
+            ? (70.0 + (min(24.0, $mesesActivos) / 24.0) * 30.0)
+            : 70.0;
+        $puntaje = max(0.0, min(100.0, $base - ($diasPermiso * 5.0)));
+
+        return [
+            'puntaje' => $puntaje,
+            'meses_activos' => $mesesActivos,
+            'dias_permiso_90d' => $diasPermiso,
+        ];
+    }
+
     private function obtenerInactividad(int $idEmp, string $fechaCreacionEmp): array
     {
-        $sql = "SELECT MAX(rt.hora_fin) AS ultimo_cierre,
-                       TIMESTAMPDIFF(SECOND, IFNULL(MAX(rt.hora_fin), ?), NOW()) AS segundos_inactivo
-                FROM detalle_asignacion_p dap
-                INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                INNER JOIN registro_tiempos rt ON ap.id_asignacion = rt.id_asignacion
-                WHERE dap.id_empleado = ?
-                  AND dap.estado = 'activo'
-                  AND rt.estado = 'activo'
-                  AND rt.hora_fin IS NOT NULL";
-        $stmt = $this->db->prepare($sql);
-        $stmt->bind_param("si", $fechaCreacionEmp, $idEmp);
-        $stmt->execute();
-        $row = $stmt->get_result()->fetch_assoc();
+        $sql = "SELECT MAX(COALESCE(rt.hora_fin, t.fecha_fin_real)) AS ultimo_cierre,
+                       TIMESTAMPDIFF(SECOND, IFNULL(MAX(COALESCE(rt.hora_fin, t.fecha_fin_real)), ?), NOW()) AS segundos_inactivo
+                FROM tarea_mecanico tm
+                INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                LEFT JOIN registro_tiempos rt ON t.id_tarea = rt.id_tarea AND rt.estado = 'activo'
+                WHERE tm.id_empleado = ?
+                  AND tm.estado = 'activo'
+                  AND (rt.hora_fin IS NOT NULL OR t.fecha_fin_real IS NOT NULL)";
+        $row = $this->fetchOne($sql, "si", [$fechaCreacionEmp, $idEmp]);
 
         return [
             'ultimo_cierre' => $row['ultimo_cierre'] ?? null,
@@ -863,9 +1415,11 @@ class MotorAsignacionService
         }
 
         try {
-            $existente = $this->buscarAsignacionActivaServicio($idOrden, $idTipoServicio);
-            if ($existente && $existente['estado_asignacion'] !== 'En Cola') {
-                if (!$this->esReworkPermitido($idOrden, $existente['estado_asignacion'])) {
+            $idOrdenServicio = $this->asegurarOrdenServicio($idOrden, $idTipoServicio, true);
+            $existente = $this->buscarTareaActivaOrdenServicio($idOrdenServicio, true);
+
+            if ($existente && $existente['estado_tarea'] !== 'En Cola') {
+                if (!$this->esReworkPermitido($idOrden, $existente['estado_tarea'])) {
                     if ($transaccionPropia) {
                         $this->db->commit();
                     }
@@ -873,44 +1427,70 @@ class MotorAsignacionService
                         'asignado' => false,
                         'en_cola' => false,
                         'ya_asignado' => true,
-                        'id_asignacion' => (int)$existente['id_asignacion'],
-                        'motivo' => "El servicio ya posee una asignación en estado {$existente['estado_asignacion']}.",
+                        'id_tarea' => (int)$existente['id_tarea'],
+                        'motivo' => "El servicio ya posee una tarea en estado {$existente['estado_tarea']}.",
                     ];
                 }
                 $existente = null;
             }
 
-            $idAsigEnCola = $existente ? (int)$existente['id_asignacion'] : null;
-            $eval = $this->evaluarCandidatos($idOrden, $idTipoServicio, $idAsigEnCola, $empleadosExcluidos);
+            $idTareaEnCola = $existente ? (int)$existente['id_tarea'] : null;
+            $eval = $this->evaluarCandidatos($idOrden, $idTipoServicio, $idTareaEnCola, $empleadosExcluidos);
             $regla = $eval['regla'];
+            $config = $eval['configuracion'];
             $ctx = $eval['contexto'];
 
+            $bahiasBloqueadas = $this->buscarBahiasDisponiblesMecanica($ctx['id_sucursal'], $idOrden, true);
             $bahiaElegida = null;
             if ($idBahiaForzada !== null) {
-                foreach ($eval['bahias_disponibles'] as $b) {
+                foreach ($bahiasBloqueadas as $b) {
                     if ((int)$b['id_bahia'] === $idBahiaForzada) {
                         $bahiaElegida = $b;
                         break;
                     }
                 }
             } else {
-                $bahiaElegida = $eval['bahia_sugerida'];
+                $bahiaElegida = $bahiasBloqueadas[0] ?? null;
             }
 
-            if (!$eval['elegible_asignar'] || !$bahiaElegida) {
+            $seleccionados = array_values(array_filter($eval['candidatos'], fn(array $c): bool => !empty($c['seleccionado'])));
+            if (!empty($seleccionados) && $bahiaElegida !== null) {
+                if (!$this->bloquearYValidarTecnicosSeleccionados($seleccionados, $idTareaEnCola ?? 0)) {
+                    $eval = $this->evaluarCandidatos($idOrden, $idTipoServicio, $idTareaEnCola, $empleadosExcluidos);
+                    $seleccionados = array_values(array_filter($eval['candidatos'], fn(array $c): bool => !empty($c['seleccionado'])));
+                    if (!empty($seleccionados) && !$this->bloquearYValidarTecnicosSeleccionados($seleccionados, $idTareaEnCola ?? 0)) {
+                        $seleccionados = [];
+                    }
+                }
+            }
+
+            if (!$eval['elegible_asignar'] || !$bahiaElegida || empty($seleccionados)) {
+                $motivoEspera = !$bahiaElegida
+                    ? 'Sin Bahia Mecanica'
+                    : ($eval['motivo_espera_cola'] ?: 'Sin Mecanico Disponible');
                 $motivo = !$bahiaElegida && $idBahiaForzada !== null
                     ? 'La bahía seleccionada no pertenece a Mecánica o no está disponible.'
                     : ($eval['motivo_bloqueo'] ?? 'Sin recursos disponibles.');
 
                 if ($encolarSiNoDisponible) {
-                    $idCola = $this->registrarEnCola($idOrden, $idTipoServicio, $regla['id_regla'], $prioridad, $idUsuario, $idAsigEnCola);
+                    $idTareaCola = $this->registrarEnCola(
+                        $idOrdenServicio,
+                        $ctx['id_sucursal'],
+                        $ctx['minutos_estimados'],
+                        $regla['id_regla'],
+                        $prioridad,
+                        $motivoEspera,
+                        $idUsuario,
+                        $idTareaEnCola
+                    );
                     if ($transaccionPropia) {
                         $this->db->commit();
                     }
                     return [
                         'asignado' => false,
                         'en_cola' => true,
-                        'id_asignacion' => $idCola,
+                        'id_tarea' => $idTareaCola,
+                        'motivo_espera' => $motivoEspera,
                         'motivo' => $motivo,
                         'evaluacion' => $eval,
                     ];
@@ -922,13 +1502,22 @@ class MotorAsignacionService
                 return [
                     'asignado' => false,
                     'en_cola' => false,
-                    'id_asignacion' => $idAsigEnCola,
+                    'id_tarea' => $idTareaEnCola,
                     'motivo' => $motivo,
                     'evaluacion' => $eval,
                 ];
             }
 
-            $seleccionados = array_values(array_filter($eval['candidatos'], fn(array $c): bool => !empty($c['seleccionado'])));
+            $idBahia = (int)$bahiaElegida['id_bahia'];
+            $bahiaLock = $this->fetchOne(
+                "SELECT id_bahia FROM bahia WHERE id_bahia = ? AND estado = 'activo' FOR UPDATE",
+                "i",
+                [$idBahia]
+            );
+            if (!$bahiaLock) {
+                throw new Exception("La bahía #$idBahia dejó de estar disponible.");
+            }
+
             $puntajePromedio = round(
                 array_sum(array_column($seleccionados, 'puntaje_calculado')) / count($seleccionados),
                 2
@@ -941,56 +1530,77 @@ class MotorAsignacionService
                 }
             }
 
-            $minConfirmacion = max(1, (int)$regla['min_confirmacion']);
+            $minConfirmacion = max(1, (int)$config['min_confirmacion']);
             $idRegla = $regla['id_regla'];
+            $minEstimados = max(1, (int)$ctx['minutos_estimados']);
 
-            if ($idAsigEnCola !== null) {
-                $sqlUpd = "UPDATE asignacion_personal
-                           SET id_empleado = NULL,
+            if ($idTareaEnCola !== null) {
+                $sqlUpd = "UPDATE tarea
+                           SET id_bahia = ?,
                                id_regla = ?,
-                               fecha_asignacion = NOW(),
-                               hora_asignacion = CURTIME(),
-                               estado_asignacion = 'Pendiente',
+                               estado_tarea = 'Pendiente',
                                modo_asignacion = 'Automatica',
                                motivo_anulacion = NULL,
                                puntaje_calculado = ?,
                                prioridad = ?,
                                es_temporal_pausa = ?,
+                               fecha_asignacion = NOW(),
                                fecha_limite_confirmacion = DATE_ADD(NOW(), INTERVAL ? MINUTE),
+                               tiempo_estimado_min = ?,
                                estado = 'activo'
-                           WHERE id_asignacion = ?";
-                $stmtUpd = $this->db->prepare($sqlUpd);
-                $stmtUpd->bind_param("idsiii", $idRegla, $puntajePromedio, $prioridad, $esTemporalPausa, $minConfirmacion, $idAsigEnCola);
-                $stmtUpd->execute();
-                $idAsignacion = $idAsigEnCola;
+                           WHERE id_tarea = ?";
+                $this->executeStatement(
+                    $sqlUpd,
+                    "iidsiiii",
+                    [$idBahia, $idRegla, $puntajePromedio, $prioridad, $esTemporalPausa, $minConfirmacion, $minEstimados, $idTareaEnCola]
+                );
+                $idTarea = $idTareaEnCola;
 
-                $stmtClean = $this->db->prepare("DELETE FROM detalle_asignacion_p WHERE id_asignacion = ?");
-                $stmtClean->bind_param("i", $idAsignacion);
-                $stmtClean->execute();
+                $this->executeStatement(
+                    "DELETE FROM tarea_mecanico WHERE id_tarea = ? AND estado_participacion = 'Asignado'",
+                    "i",
+                    [$idTarea]
+                );
+
+                $this->executeStatement(
+                    "UPDATE cola_trabajo SET estado_cola = 'Despachada', fecha_despacho = NOW() WHERE id_tarea = ? AND estado_cola = 'Esperando'",
+                    "i",
+                    [$idTarea]
+                );
             } else {
-                $sqlIns = "INSERT INTO asignacion_personal
-                           (id_empleado, id_tipo_servicio, id_regla, fecha_asignacion, hora_asignacion,
-                            estado_asignacion, modo_asignacion, puntaje_calculado, prioridad,
-                            es_temporal_pausa, fecha_limite_confirmacion, estado, usuario_creacion)
-                           VALUES (NULL, ?, ?, NOW(), CURTIME(), 'Pendiente', 'Automatica', ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? MINUTE), 'activo', ?)";
-                $stmtIns = $this->db->prepare($sqlIns);
-                $stmtIns->bind_param("iidsiii", $idTipoServicio, $idRegla, $puntajePromedio, $prioridad, $esTemporalPausa, $minConfirmacion, $idUsuario);
-                $stmtIns->execute();
-                $idAsignacion = (int)$stmtIns->insert_id;
-
-                $stmtAO = $this->db->prepare("INSERT INTO asignacion_orden (id_orden, id_asignacion, estado) VALUES (?, ?, 'activo')");
-                $stmtAO->bind_param("ii", $idOrden, $idAsignacion);
-                $stmtAO->execute();
+                $sqlIns = "INSERT INTO tarea
+                           (id_orden_servicio, id_bahia, id_regla, estado_tarea, modo_asignacion,
+                            puntaje_calculado, prioridad, es_temporal_pausa, fecha_asignacion,
+                            fecha_limite_confirmacion, tiempo_estimado_min, tiempo_real_min, estado, usuario_creacion)
+                           VALUES (?, ?, ?, 'Pendiente', 'Automatica', ?, ?, ?, NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE), ?, 0, 'activo', ?)";
+                $idTarea = $this->executeStatement(
+                    $sqlIns,
+                    "iiidsiiii",
+                    [$idOrdenServicio, $idBahia, $idRegla, $puntajePromedio, $prioridad, $esTemporalPausa, $minConfirmacion, $minEstimados, $idUsuario]
+                );
             }
 
-            $stmtDet = $this->db->prepare("INSERT INTO detalle_asignacion_p (id_asignacion, id_empleado, estado) VALUES (?, ?, 'activo')");
-            foreach ($seleccionados as $sel) {
-                $idEmpSel = (int)$sel['id_empleado'];
-                $stmtDet->bind_param("ii", $idAsignacion, $idEmpSel);
-                $stmtDet->execute();
+            $sqlDet = "INSERT INTO tarea_mecanico
+                       (id_tarea, id_empleado, rol_en_tarea, estado_participacion, fecha_asignacion, fecha_respuesta, estado)
+                       VALUES (?, ?, ?, 'Asignado', NOW(), NULL, 'activo')
+                       ON DUPLICATE KEY UPDATE
+                           rol_en_tarea = VALUES(rol_en_tarea),
+                           estado_participacion = 'Asignado',
+                           fecha_asignacion = NOW(),
+                           fecha_respuesta = NULL,
+                           estado = 'activo'";
+            $stmtDet = $this->db->prepare($sqlDet);
+            try {
+                foreach ($seleccionados as $idxSel => $sel) {
+                    $idEmpSel = (int)$sel['id_empleado'];
+                    $rol = ($idxSel === 0) ? 'Principal' : 'Auxiliar';
+                    $stmtDet->bind_param("iis", $idTarea, $idEmpSel, $rol);
+                    $stmtDet->execute();
+                }
+            } finally {
+                $stmtDet->close();
             }
 
-            $idBahia = (int)$bahiaElegida['id_bahia'];
             $idPrecio = $idPrecioForzado ?? $this->resolverPrecioOrden($idOrden, $ctx['precio_servicio']);
             $this->vincularOrdenBahia($idOrden, $idBahia, $idPrecio, $idUsuario);
 
@@ -1001,7 +1611,7 @@ class MotorAsignacionService
             return [
                 'asignado' => true,
                 'en_cola' => false,
-                'id_asignacion' => $idAsignacion,
+                'id_tarea' => $idTarea,
                 'id_bahia' => $idBahia,
                 'bahia_descripcion' => $bahiaElegida['descripcion'],
                 'puntaje_calculado' => $puntajePromedio,
@@ -1017,6 +1627,35 @@ class MotorAsignacionService
         }
     }
 
+    private function bloquearYValidarTecnicosSeleccionados(array $seleccionados, int $idTareaExcluir): bool
+    {
+        $ids = array_map(fn(array $s): int => (int)$s['id_empleado'], $seleccionados);
+        sort($ids);
+
+        $sqlLockEmp = "SELECT id_empleado FROM empleado WHERE id_empleado = ? AND estado = 'activo' FOR UPDATE";
+        $sqlReCheck = "SELECT 1
+                       FROM tarea_mecanico tm
+                       INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                       WHERE tm.id_empleado = ?
+                         AND tm.estado = 'activo'
+                         AND t.estado = 'activo'
+                         AND t.id_tarea != ?
+                         AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Listo_Reanudar')
+                       LIMIT 1
+                       FOR UPDATE";
+
+        foreach ($ids as $idEmp) {
+            if ($this->fetchOne($sqlLockEmp, "i", [$idEmp]) === null) {
+                return false;
+            }
+            if ($this->fetchOne($sqlReCheck, "ii", [$idEmp, $idTareaExcluir]) !== null) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public function asignarOrdenCompleta(
         int $idOrden,
         int $idUsuario,
@@ -1028,14 +1667,11 @@ class MotorAsignacionService
         }
 
         try {
-            $sqlServ = "SELECT id_tipo_servicio
+            $sqlServ = "SELECT id_orden_servicio, id_tipo_servicio
                         FROM orden_servicio
                         WHERE id_orden = ? AND estado = 'activo'
-                        ORDER BY sec_serv ASC";
-            $stmt = $this->db->prepare($sqlServ);
-            $stmt->bind_param("i", $idOrden);
-            $stmt->execute();
-            $servicios = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+                        ORDER BY id_orden_servicio ASC";
+            $servicios = $this->fetchAll($sqlServ, "i", [$idOrden]);
 
             $asignados = 0;
             $enCola = 0;
@@ -1087,10 +1723,51 @@ class MotorAsignacionService
         }
 
         try {
-            $pendientes = $this->listarServiciosPendientesAuto($idSucursal);
-            $asignados = [];
+            $sqlLockCola = "SELECT ct.id_cola, ct.id_tarea, ct.prioridad, os.id_orden, os.id_tipo_servicio
+                            FROM cola_trabajo ct
+                            INNER JOIN tarea t ON ct.id_tarea = t.id_tarea
+                            INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                            INNER JOIN orden o ON os.id_orden = o.id_orden
+                            WHERE ct.id_sucursal = ?
+                              AND ct.estado_cola = 'Esperando'
+                              AND t.estado = 'activo'
+                              AND t.estado_tarea = 'En Cola'
+                              AND os.estado = 'activo'
+                              AND o.estado = 'activo'
+                            ORDER BY FIELD(ct.prioridad, 'Urgente', 'Alta', 'Normal', 'Baja'),
+                                     ct.fecha_ingreso ASC,
+                                     ct.id_cola ASC
+                            FOR UPDATE";
+            $enColaRows = $this->fetchAll($sqlLockCola, "i", [$idSucursal]);
 
+            $asignados = [];
+            $procesados = [];
+
+            foreach ($enColaRows as $item) {
+                $key = $item['id_orden'] . ':' . $item['id_tipo_servicio'];
+                $procesados[$key] = true;
+                $res = $this->asignarServicioAutomatico(
+                    (int)$item['id_orden'],
+                    (int)$item['id_tipo_servicio'],
+                    $idUsuario,
+                    [
+                        'prioridad' => $item['prioridad'] ?: 'Normal',
+                        'encolar_si_no_disponible' => true,
+                    ],
+                    false
+                );
+                if (!empty($res['asignado'])) {
+                    $this->asegurarEstadoEnReparacion((int)$item['id_orden'], $idUsuario);
+                    $asignados[] = $res;
+                }
+            }
+
+            $pendientes = $this->listarServiciosPendientesAuto($idSucursal);
             foreach ($pendientes as $item) {
+                $key = $item['id_orden'] . ':' . $item['id_tipo_servicio'];
+                if (isset($procesados[$key])) {
+                    continue;
+                }
                 $res = $this->asignarServicioAutomatico(
                     (int)$item['id_orden'],
                     (int)$item['id_tipo_servicio'],
@@ -1123,15 +1800,17 @@ class MotorAsignacionService
     public function listarServiciosPendientesAuto(int $idSucursal): array
     {
         $sql = "SELECT o.id_orden,
+                       os.id_orden_servicio,
                        os.id_tipo_servicio,
                        ts.nombre AS nombre_servicio,
                        ts.tiempo_estimado,
                        GREATEST(1, CEIL(TIME_TO_SEC(IFNULL(ts.tiempo_estimado, '00:30:00')) / 60)) AS minutos_estimados,
-                       ts.precio,
+                       IFNULL(os.precio_estimado, ts.precio) AS precio,
                        CONCAT(IFNULL(m.nombre, ''), ' ', IFNULL(v.modelo, ''), ' [', IFNULL(v.placa, ''), ']') AS vehiculo,
                        IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) AS cliente,
-                       ap_cola.id_asignacion AS id_asignacion_cola,
-                       IFNULL(ap_cola.prioridad, 'Normal') AS prioridad,
+                       t_cola.id_tarea AS id_tarea_cola,
+                       IFNULL(ct.prioridad, IFNULL(t_cola.prioridad, 'Normal')) AS prioridad,
+                       ct.motivo_espera,
                        (SELECT e.nombre
                         FROM orden_estado oe
                         INNER JOIN estado e ON oe.id_estado = e.id_estado
@@ -1146,38 +1825,184 @@ class MotorAsignacionService
                 LEFT JOIN marca m ON v.id_marca = m.id_marca
                 INNER JOIN cliente c ON v.id_cliente = c.id_cliente
                 INNER JOIN persona p ON c.id_persona = p.id_persona
-                LEFT JOIN (
-                    SELECT ao.id_orden, ap.id_tipo_servicio, ap.id_asignacion, ap.prioridad
-                    FROM asignacion_orden ao
-                    INNER JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion
-                    WHERE ao.estado = 'activo'
-                      AND ap.estado = 'activo'
-                      AND ap.estado_asignacion = 'En Cola'
-                ) ap_cola ON ap_cola.id_orden = o.id_orden AND ap_cola.id_tipo_servicio = os.id_tipo_servicio
+                LEFT JOIN tarea t_cola
+                       ON t_cola.id_orden_servicio = os.id_orden_servicio
+                      AND t_cola.estado = 'activo'
+                      AND t_cola.estado_tarea = 'En Cola'
+                LEFT JOIN cola_trabajo ct
+                       ON ct.id_tarea = t_cola.id_tarea
+                      AND ct.estado_cola = 'Esperando'
                 WHERE o.id_sucursal = ?
                   AND o.estado = 'activo'
                   AND NOT EXISTS (
                       SELECT 1
-                      FROM asignacion_orden ao2
-                      INNER JOIN asignacion_personal ap2 ON ao2.id_asignacion = ap2.id_asignacion
-                      WHERE ao2.id_orden = o.id_orden
-                        AND ao2.estado = 'activo'
-                        AND ap2.id_tipo_servicio = os.id_tipo_servicio
-                        AND ap2.estado = 'activo'
-                        AND ap2.estado_asignacion IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar', 'Completado')
+                      FROM tarea t2
+                      WHERE t2.id_orden_servicio = os.id_orden_servicio
+                        AND t2.estado = 'activo'
+                        AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar', 'Completado')
                   )
                 HAVING IFNULL(estado_orden, '') NOT IN ('Control Calidad', 'Listo', 'Entregado')
-                ORDER BY FIELD(IFNULL(ap_cola.prioridad, 'Normal'), 'Urgente', 'Alta', 'Normal', 'Baja'),
+                ORDER BY FIELD(IFNULL(ct.prioridad, IFNULL(t_cola.prioridad, 'Normal')), 'Urgente', 'Alta', 'Normal', 'Baja'),
+                         IFNULL(ct.fecha_ingreso, o.fecha_creacion) ASC,
                          o.id_orden ASC,
-                         os.sec_serv ASC";
-        $stmt = $this->db->prepare($sql);
-        $stmt->bind_param("i", $idSucursal);
-        $stmt->execute();
-        return $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+                         os.id_orden_servicio ASC";
+        return $this->fetchAll($sql, "i", [$idSucursal]);
+    }
+
+    public function iniciarTarea(
+        int $idTarea,
+        int $idUsuario,
+        bool $esAdmin = true,
+        bool $transaccionPropia = true
+    ): array {
+        if ($transaccionPropia) {
+            $this->db->begin_transaction();
+        }
+
+        try {
+            $sqlInfo = "SELECT t.id_tarea, t.id_bahia, t.estado_tarea, t.tiempo_estimado_min, t.tiempo_real_min,
+                               os.id_orden, o.id_sucursal
+                        FROM tarea t
+                        INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                        INNER JOIN orden o ON os.id_orden = o.id_orden
+                        WHERE t.id_tarea = ? AND t.estado = 'activo'
+                        LIMIT 1
+                        FOR UPDATE";
+            $info = $this->fetchOne($sqlInfo, "i", [$idTarea]);
+
+            if (!$info) {
+                throw new Exception("La tarea indicada no existe o no está activa.");
+            }
+            if ($info['estado_tarea'] !== 'Pendiente') {
+                throw new Exception("Solo se pueden confirmar e iniciar servicios en estado 'Pendiente'.");
+            }
+
+            if (!$esAdmin) {
+                $tieneAcceso = $this->fetchOne(
+                    "SELECT 1
+                     FROM tarea_mecanico tm
+                     INNER JOIN empleado_usuario eu ON tm.id_empleado = eu.id_empleado AND eu.estado = 'activo'
+                     WHERE tm.id_tarea = ?
+                       AND tm.estado = 'activo'
+                       AND eu.id_usuario = ?
+                     LIMIT 1",
+                    "ii",
+                    [$idTarea, $idUsuario]
+                );
+                if (!$tieneAcceso) {
+                    throw new Exception("Acceso denegado: Solo el personal administrativo o el mecánico asignado puede confirmar e iniciar este servicio.");
+                }
+            }
+
+            $oc = $this->fetchOne(
+                "SELECT CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS mecanico, ts.nombre AS servicio
+                 FROM tarea_mecanico tm
+                 INNER JOIN tarea_mecanico tm2 ON tm.id_empleado = tm2.id_empleado AND tm2.estado = 'activo'
+                 INNER JOIN tarea t2 ON tm2.id_tarea = t2.id_tarea AND t2.estado = 'activo'
+                 INNER JOIN orden_servicio os2 ON t2.id_orden_servicio = os2.id_orden_servicio
+                 INNER JOIN tipo_servicio ts ON os2.id_tipo_servicio = ts.id_tipo_servicio
+                 INNER JOIN empleado e ON tm.id_empleado = e.id_empleado
+                 INNER JOIN persona p ON e.id_persona = p.id_persona
+                 WHERE tm.id_tarea = ?
+                   AND tm.estado = 'activo'
+                   AND t2.id_tarea != ?
+                   AND (
+                       t2.estado_tarea IN ('En Curso', 'Pausado_Corta')
+                       OR EXISTS (
+                           SELECT 1 FROM registro_tiempos rt
+                           WHERE rt.id_tarea = t2.id_tarea AND rt.estado = 'activo' AND rt.hora_fin IS NULL
+                       )
+                   )
+                 LIMIT 1",
+                "ii",
+                [$idTarea, $idTarea]
+            );
+            if ($oc) {
+                throw new Exception("El mecánico {$oc['mecanico']} ya tiene en curso '{$oc['servicio']}'.");
+            }
+
+            $ahora = new DateTime();
+            $ahoraStr = $ahora->format('Y-m-d H:i:s');
+            $horarioDepto = $this->obtenerHorarioDepartamento('Mecánica');
+            $minRestantes = max(1, (int)$info['tiempo_estimado_min'] - (int)$info['tiempo_real_min']);
+            $fechaFinEstimada = $this->calcularFechaFinLaborable($ahora, $minRestantes, $horarioDepto)->format('Y-m-d H:i:s');
+
+            $this->executeStatement(
+                "INSERT INTO registro_tiempos (id_tarea, hora_inicio, tipo_pausa, estado, usuario_creacion)
+                 VALUES (?, ?, 'Ninguna', 'activo', ?)",
+                "isi",
+                [$idTarea, $ahoraStr, $idUsuario]
+            );
+
+            $this->executeStatement(
+                "UPDATE tarea
+                 SET estado_tarea = 'En Curso',
+                     fecha_limite_confirmacion = NULL,
+                     fecha_inicio_real = COALESCE(fecha_inicio_real, ?),
+                     fecha_fin_estimada = ?
+                 WHERE id_tarea = ?",
+                "ssi",
+                [$ahoraStr, $fechaFinEstimada, $idTarea]
+            );
+
+            $this->executeStatement(
+                "UPDATE tarea_mecanico
+                 SET estado_participacion = 'Confirmado',
+                     fecha_respuesta = COALESCE(fecha_respuesta, ?)
+                 WHERE id_tarea = ? AND estado = 'activo'",
+                "si",
+                [$ahoraStr, $idTarea]
+            );
+
+            if (!empty($info['id_bahia'])) {
+                $this->executeStatement(
+                    "UPDATE bahia SET estado_bahia = 'Ocupada' WHERE id_bahia = ?",
+                    "i",
+                    [(int)$info['id_bahia']]
+                );
+            }
+
+            $idOrden = (int)$info['id_orden'];
+            $rowsMaq = $this->fetchAll(
+                "SELECT id_maquinaria FROM orden_maquinaria WHERE id_orden = ? AND estado = 'activo'",
+                "i",
+                [$idOrden]
+            );
+            if (!empty($rowsMaq)) {
+                $stmtUM = $this->db->prepare("UPDATE maquinaria SET estado_maquina = 'Ocupada' WHERE id_maquinaria = ?");
+                try {
+                    foreach ($rowsMaq as $rowM) {
+                        if (!empty($rowM['id_maquinaria'])) {
+                            $idM = (int)$rowM['id_maquinaria'];
+                            $stmtUM->bind_param("i", $idM);
+                            $stmtUM->execute();
+                        }
+                    }
+                } finally {
+                    $stmtUM->close();
+                }
+            }
+
+            if ($transaccionPropia) {
+                $this->db->commit();
+            }
+
+            return [
+                'id_tarea' => $idTarea,
+                'estado_tarea' => 'En Curso',
+                'fecha_inicio_real' => $ahoraStr,
+                'fecha_fin_estimada' => $fechaFinEstimada,
+            ];
+        } catch (Throwable $e) {
+            if ($transaccionPropia) {
+                $this->db->rollback();
+            }
+            throw $e;
+        }
     }
 
     public function pausarAsignacion(
-        int $idAsignacion,
+        int $idTarea,
         string $tipoPausa,
         string $motivoPausa,
         ?int $idArticuloEspera,
@@ -1206,24 +2031,21 @@ class MotorAsignacionService
         }
 
         try {
-            $sqlInfo = "SELECT ap.id_asignacion, ap.estado_asignacion, ap.es_temporal_pausa,
-                               ao.id_orden, o.id_sucursal, t.id_bahia
-                        FROM asignacion_personal ap
-                        INNER JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion AND ao.estado = 'activo'
-                        INNER JOIN orden o ON ao.id_orden = o.id_orden
-                        LEFT JOIN taller t ON o.id_orden = t.id_orden AND t.estado = 'activo'
-                        WHERE ap.id_asignacion = ? AND ap.estado = 'activo'
-                        LIMIT 1";
-            $stmtInfo = $this->db->prepare($sqlInfo);
-            $stmtInfo->bind_param("i", $idAsignacion);
-            $stmtInfo->execute();
-            $info = $stmtInfo->get_result()->fetch_assoc();
+            $sqlInfo = "SELECT t.id_tarea, t.estado_tarea, t.es_temporal_pausa, t.id_bahia,
+                               os.id_orden, o.id_sucursal
+                        FROM tarea t
+                        INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                        INNER JOIN orden o ON os.id_orden = o.id_orden
+                        WHERE t.id_tarea = ? AND t.estado = 'activo'
+                        LIMIT 1
+                        FOR UPDATE";
+            $info = $this->fetchOne($sqlInfo, "i", [$idTarea]);
 
             if (!$info) {
-                throw new Exception("La asignación indicada no existe o no está activa.");
+                throw new Exception("La tarea indicada no existe o no está activa.");
             }
-            if ($info['estado_asignacion'] !== 'En Curso') {
-                throw new Exception("Solo se pueden pausar asignaciones en estado 'En Curso'.");
+            if ($info['estado_tarea'] !== 'En Curso') {
+                throw new Exception("Solo se pueden pausar tareas en estado 'En Curso'.");
             }
             if ($tipoPausa === 'Prolongada' && (int)$info['es_temporal_pausa'] === 1) {
                 throw new Exception("Un trabajo temporal asumido durante una pausa prolongada no puede entrar en otra pausa prolongada.");
@@ -1234,45 +2056,71 @@ class MotorAsignacionService
                 : null;
 
             if ($idArticulo !== null) {
-                $stmtArt = $this->db->prepare("SELECT 1 FROM repuesto_articulo WHERE id_articulo = ? LIMIT 1");
-                $stmtArt->bind_param("i", $idArticulo);
-                $stmtArt->execute();
-                if ($stmtArt->get_result()->num_rows === 0) {
+                $artEx = $this->fetchOne("SELECT 1 FROM repuesto_articulo WHERE id_articulo = ? LIMIT 1", "i", [$idArticulo]);
+                if (!$artEx) {
                     throw new Exception("El artículo en espera seleccionado no existe.");
                 }
             }
 
-            $sqlUpdRT = "UPDATE registro_tiempos
-                         SET hora_fin = NOW(),
-                             tipo_pausa = ?,
-                             motivo_pausa = ?,
-                             id_articulo_espera = ?
-                         WHERE id_asignacion = ?
-                           AND estado = 'activo'
-                           AND hora_fin IS NULL";
-            $stmtRT = $this->db->prepare($sqlUpdRT);
-            $stmtRT->bind_param("ssii", $tipoPausa, $motivoLimpio, $idArticulo, $idAsignacion);
-            $stmtRT->execute();
+            $ahora = new DateTime();
+            $ahoraStr = $ahora->format('Y-m-d H:i:s');
+            $horarioDepto = $this->obtenerHorarioDepartamento('Mecánica');
 
-            if ($stmtRT->affected_rows === 0) {
-                $sqlInsRT = "INSERT INTO registro_tiempos
-                             (id_asignacion, hora_inicio, hora_fin, tipo_pausa, motivo_pausa, id_articulo_espera, estado, usuario_creacion)
-                             VALUES (?, NOW(), NOW(), ?, ?, ?, 'activo', ?)";
-                $stmtInsRT = $this->db->prepare($sqlInsRT);
-                $stmtInsRT->bind_param("issii", $idAsignacion, $tipoPausa, $motivoLimpio, $idArticulo, $idUsuario);
-                $stmtInsRT->execute();
+            $tramosAbiertos = $this->fetchAll(
+                "SELECT id_tiempo, hora_inicio
+                 FROM registro_tiempos
+                 WHERE id_tarea = ? AND estado = 'activo' AND hora_fin IS NULL
+                 FOR UPDATE",
+                "i",
+                [$idTarea]
+            );
+
+            if (!empty($tramosAbiertos)) {
+                $stmtUpdRT = $this->db->prepare(
+                    "UPDATE registro_tiempos
+                     SET hora_fin = ?,
+                         minutos_efectivos = ?,
+                         tipo_pausa = ?,
+                         motivo_pausa = ?,
+                         id_articulo_espera = ?
+                     WHERE id_tiempo = ?"
+                );
+                try {
+                    foreach ($tramosAbiertos as $tramo) {
+                        $minEf = $tramo['hora_inicio']
+                            ? $this->calcularMinutosLaborables(new DateTime($tramo['hora_inicio']), $ahora, $horarioDepto)
+                            : 0;
+                        $idTiempo = (int)$tramo['id_tiempo'];
+                        $stmtUpdRT->bind_param("sissii", $ahoraStr, $minEf, $tipoPausa, $motivoLimpio, $idArticulo, $idTiempo);
+                        $stmtUpdRT->execute();
+                    }
+                } finally {
+                    $stmtUpdRT->close();
+                }
+            } else {
+                $this->executeStatement(
+                    "INSERT INTO registro_tiempos
+                     (id_tarea, hora_inicio, hora_fin, minutos_efectivos, tipo_pausa, motivo_pausa, id_articulo_espera, estado, usuario_creacion)
+                     VALUES (?, ?, ?, 0, ?, ?, ?, 'activo', ?)",
+                    "issssii",
+                    [$idTarea, $ahoraStr, $ahoraStr, $tipoPausa, $motivoLimpio, $idArticulo, $idUsuario]
+                );
             }
 
+            $tiempoRealAcum = $this->recalcularTiempoRealTarea($idTarea);
             $nuevoEstado = $tipoPausa === 'Corta' ? 'Pausado_Corta' : 'Pausado_Prolongada';
-            $stmtUpdAP = $this->db->prepare("UPDATE asignacion_personal SET estado_asignacion = ? WHERE id_asignacion = ?");
-            $stmtUpdAP->bind_param("si", $nuevoEstado, $idAsignacion);
-            $stmtUpdAP->execute();
+            $this->executeStatement(
+                "UPDATE tarea SET estado_tarea = ?, tiempo_real_min = ? WHERE id_tarea = ?",
+                "sii",
+                [$nuevoEstado, $tiempoRealAcum, $idTarea]
+            );
 
             if (!empty($info['id_bahia'])) {
-                $idBahia = (int)$info['id_bahia'];
-                $stmtB = $this->db->prepare("UPDATE bahia SET estado_bahia = 'Ocupada' WHERE id_bahia = ?");
-                $stmtB->bind_param("i", $idBahia);
-                $stmtB->execute();
+                $this->executeStatement(
+                    "UPDATE bahia SET estado_bahia = 'Ocupada' WHERE id_bahia = ?",
+                    "i",
+                    [(int)$info['id_bahia']]
+                );
             }
 
             $autoAsignadosCola = [];
@@ -1285,8 +2133,9 @@ class MotorAsignacionService
             }
 
             return [
-                'id_asignacion' => $idAsignacion,
-                'estado_asignacion' => $nuevoEstado,
+                'id_tarea' => $idTarea,
+                'estado_tarea' => $nuevoEstado,
+                'tiempo_real_min' => $tiempoRealAcum,
                 'id_articulo_espera' => $idArticulo,
                 'cola_despachada' => count($autoAsignadosCola),
             ];
@@ -1313,43 +2162,45 @@ class MotorAsignacionService
             $placeholders = implode(',', array_fill(0, count($idsLimpios), '?'));
             $types = 'i' . str_repeat('i', count($idsLimpios));
 
-            $sql = "SELECT DISTINCT ap.id_asignacion, ao.id_orden, rt.id_articulo_espera
-                    FROM asignacion_personal ap
-                    INNER JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion AND ao.estado = 'activo'
-                    INNER JOIN orden o ON ao.id_orden = o.id_orden AND o.estado = 'activo'
+            $sql = "SELECT DISTINCT t.id_tarea, os.id_orden, rt.id_articulo_espera
+                    FROM tarea t
+                    INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio AND os.estado = 'activo'
+                    INNER JOIN orden o ON os.id_orden = o.id_orden AND o.estado = 'activo'
                     INNER JOIN registro_tiempos rt ON rt.id_tiempo = (
                         SELECT MAX(rt2.id_tiempo)
                         FROM registro_tiempos rt2
-                        WHERE rt2.id_asignacion = ap.id_asignacion
+                        WHERE rt2.id_tarea = t.id_tarea
                           AND rt2.estado = 'activo'
                           AND rt2.tipo_pausa = 'Prolongada'
                     )
-                    WHERE ap.estado = 'activo'
-                      AND ap.estado_asignacion = 'Pausado_Prolongada'
+                    WHERE t.estado = 'activo'
+                      AND t.estado_tarea = 'Pausado_Prolongada'
                       AND o.id_sucursal = ?
-                      AND rt.id_articulo_espera IN ($placeholders)";
-            $stmt = $this->db->prepare($sql);
+                      AND rt.id_articulo_espera IN ($placeholders)
+                    FOR UPDATE";
             $params = array_merge([$idSucursal], $idsLimpios);
-            $stmt->bind_param($types, ...$params);
-            $stmt->execute();
-            $pendientes = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $pendientes = $this->fetchAll($sql, $types, $params);
 
             $promovidas = [];
             if (!empty($pendientes)) {
                 $stmtUpd = $this->db->prepare(
-                    "UPDATE asignacion_personal
-                     SET estado_asignacion = 'Listo_Reanudar', prioridad = 'Urgente'
-                     WHERE id_asignacion = ?"
+                    "UPDATE tarea
+                     SET estado_tarea = 'Listo_Reanudar', prioridad = 'Urgente'
+                     WHERE id_tarea = ?"
                 );
-                foreach ($pendientes as $p) {
-                    $idAsig = (int)$p['id_asignacion'];
-                    $stmtUpd->bind_param("i", $idAsig);
-                    $stmtUpd->execute();
-                    $promovidas[] = [
-                        'id_asignacion' => $idAsig,
-                        'id_orden' => (int)$p['id_orden'],
-                        'id_articulo_espera' => (int)$p['id_articulo_espera'],
-                    ];
+                try {
+                    foreach ($pendientes as $p) {
+                        $idTar = (int)$p['id_tarea'];
+                        $stmtUpd->bind_param("i", $idTar);
+                        $stmtUpd->execute();
+                        $promovidas[] = [
+                            'id_tarea' => $idTar,
+                            'id_orden' => (int)$p['id_orden'],
+                            'id_articulo_espera' => (int)$p['id_articulo_espera'],
+                        ];
+                    }
+                } finally {
+                    $stmtUpd->close();
                 }
             }
 
@@ -1366,39 +2217,36 @@ class MotorAsignacionService
         }
     }
 
-    public function marcarListoReanudar(int $idAsignacion, bool $transaccionPropia = true): array
+    public function marcarListoReanudar(int $idTarea, bool $transaccionPropia = true): array
     {
         if ($transaccionPropia) {
             $this->db->begin_transaction();
         }
 
         try {
-            $stmt = $this->db->prepare(
-                "SELECT estado_asignacion FROM asignacion_personal WHERE id_asignacion = ? AND estado = 'activo' LIMIT 1"
+            $row = $this->fetchOne(
+                "SELECT estado_tarea FROM tarea WHERE id_tarea = ? AND estado = 'activo' LIMIT 1 FOR UPDATE",
+                "i",
+                [$idTarea]
             );
-            $stmt->bind_param("i", $idAsignacion);
-            $stmt->execute();
-            $row = $stmt->get_result()->fetch_assoc();
 
-            if (!$row || $row['estado_asignacion'] !== 'Pausado_Prolongada') {
-                throw new Exception("Solo una asignación en 'Pausado_Prolongada' puede marcarse como 'Listo_Reanudar'.");
+            if (!$row || $row['estado_tarea'] !== 'Pausado_Prolongada') {
+                throw new Exception("Solo una tarea en 'Pausado_Prolongada' puede marcarse como 'Listo_Reanudar'.");
             }
 
-            $stmtUpd = $this->db->prepare(
-                "UPDATE asignacion_personal
-                 SET estado_asignacion = 'Listo_Reanudar', prioridad = 'Urgente'
-                 WHERE id_asignacion = ?"
+            $this->executeStatement(
+                "UPDATE tarea SET estado_tarea = 'Listo_Reanudar', prioridad = 'Urgente' WHERE id_tarea = ?",
+                "i",
+                [$idTarea]
             );
-            $stmtUpd->bind_param("i", $idAsignacion);
-            $stmtUpd->execute();
 
             if ($transaccionPropia) {
                 $this->db->commit();
             }
 
             return [
-                'id_asignacion' => $idAsignacion,
-                'estado_asignacion' => 'Listo_Reanudar',
+                'id_tarea' => $idTarea,
+                'estado_tarea' => 'Listo_Reanudar',
                 'prioridad' => 'Urgente',
             ];
         } catch (Throwable $e) {
@@ -1409,74 +2257,80 @@ class MotorAsignacionService
         }
     }
 
-    public function reanudarAsignacion(int $idAsignacion, int $idUsuario, bool $transaccionPropia = true): array
+    public function reanudarAsignacion(int $idTarea, int $idUsuario, bool $transaccionPropia = true): array
     {
         if ($transaccionPropia) {
             $this->db->begin_transaction();
         }
 
         try {
-            $sql = "SELECT ap.id_asignacion, ap.estado_asignacion, ao.id_orden, t.id_bahia
-                    FROM asignacion_personal ap
-                    INNER JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion AND ao.estado = 'activo'
-                    LEFT JOIN taller t ON ao.id_orden = t.id_orden AND t.estado = 'activo'
-                    WHERE ap.id_asignacion = ? AND ap.estado = 'activo'
-                    LIMIT 1";
-            $stmt = $this->db->prepare($sql);
-            $stmt->bind_param("i", $idAsignacion);
-            $stmt->execute();
-            $info = $stmt->get_result()->fetch_assoc();
+            $sql = "SELECT t.id_tarea, t.estado_tarea, t.id_bahia, t.tiempo_estimado_min, t.tiempo_real_min,
+                           os.id_orden
+                    FROM tarea t
+                    INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                    WHERE t.id_tarea = ? AND t.estado = 'activo'
+                    LIMIT 1
+                    FOR UPDATE";
+            $info = $this->fetchOne($sql, "i", [$idTarea]);
 
             if (!$info) {
-                throw new Exception("La asignación indicada no existe.");
+                throw new Exception("La tarea indicada no existe.");
             }
-            if (!in_array($info['estado_asignacion'], ['Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar'], true)) {
-                throw new Exception("La asignación no se encuentra en un estado pausado o listo para reanudar.");
+            if (!in_array($info['estado_tarea'], ['Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar'], true)) {
+                throw new Exception("La tarea no se encuentra en un estado pausado o listo para reanudar.");
             }
 
             $sqlOcupado = "SELECT CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS mecanico, ts.nombre AS servicio
-                           FROM detalle_asignacion_p dap
-                           INNER JOIN detalle_asignacion_p dap_otro ON dap.id_empleado = dap_otro.id_empleado AND dap_otro.estado = 'activo'
-                           INNER JOIN asignacion_personal ap_otro ON dap_otro.id_asignacion = ap_otro.id_asignacion AND ap_otro.estado = 'activo'
-                           INNER JOIN tipo_servicio ts ON ap_otro.id_tipo_servicio = ts.id_tipo_servicio
-                           INNER JOIN empleado e ON dap.id_empleado = e.id_empleado
+                           FROM tarea_mecanico tm
+                           INNER JOIN tarea_mecanico tm_otro ON tm.id_empleado = tm_otro.id_empleado AND tm_otro.estado = 'activo'
+                           INNER JOIN tarea t_otro ON tm_otro.id_tarea = t_otro.id_tarea AND t_otro.estado = 'activo'
+                           INNER JOIN orden_servicio os_otro ON t_otro.id_orden_servicio = os_otro.id_orden_servicio
+                           INNER JOIN tipo_servicio ts ON os_otro.id_tipo_servicio = ts.id_tipo_servicio
+                           INNER JOIN empleado e ON tm.id_empleado = e.id_empleado
                            INNER JOIN persona p ON e.id_persona = p.id_persona
-                           WHERE dap.id_asignacion = ?
-                             AND dap.estado = 'activo'
-                             AND ap_otro.id_asignacion != ?
+                           WHERE tm.id_tarea = ?
+                             AND tm.estado = 'activo'
+                             AND t_otro.id_tarea != ?
                              AND (
-                                 ap_otro.estado_asignacion IN ('En Curso', 'Pausado_Corta')
+                                 t_otro.estado_tarea IN ('En Curso', 'Pausado_Corta')
                                  OR EXISTS (
                                      SELECT 1 FROM registro_tiempos rt
-                                     WHERE rt.id_asignacion = ap_otro.id_asignacion
+                                     WHERE rt.id_tarea = t_otro.id_tarea
                                        AND rt.estado = 'activo'
                                        AND rt.hora_fin IS NULL
                                  )
                              )
                            LIMIT 1";
-            $stmtOc = $this->db->prepare($sqlOcupado);
-            $stmtOc->bind_param("ii", $idAsignacion, $idAsignacion);
-            $stmtOc->execute();
-            if ($rowOc = $stmtOc->get_result()->fetch_assoc()) {
+            $rowOc = $this->fetchOne($sqlOcupado, "ii", [$idTarea, $idTarea]);
+            if ($rowOc) {
                 throw new Exception("El técnico {$rowOc['mecanico']} aún tiene en curso '{$rowOc['servicio']}'. Debe concluirlo antes de reanudar.");
             }
 
-            $stmtInsRT = $this->db->prepare(
-                "INSERT INTO registro_tiempos (id_asignacion, hora_inicio, tipo_pausa, estado, usuario_creacion)
-                 VALUES (?, NOW(), 'Ninguna', 'activo', ?)"
-            );
-            $stmtInsRT->bind_param("ii", $idAsignacion, $idUsuario);
-            $stmtInsRT->execute();
+            $ahora = new DateTime();
+            $ahoraStr = $ahora->format('Y-m-d H:i:s');
+            $horarioDepto = $this->obtenerHorarioDepartamento('Mecánica');
+            $minutosRestantes = max(0, (int)$info['tiempo_estimado_min'] - (int)$info['tiempo_real_min']);
+            $nuevaFechaFinEst = $this->calcularFechaFinLaborable($ahora, $minutosRestantes, $horarioDepto)->format('Y-m-d H:i:s');
 
-            $stmtUpdAP = $this->db->prepare("UPDATE asignacion_personal SET estado_asignacion = 'En Curso' WHERE id_asignacion = ?");
-            $stmtUpdAP->bind_param("i", $idAsignacion);
-            $stmtUpdAP->execute();
+            $this->executeStatement(
+                "INSERT INTO registro_tiempos (id_tarea, hora_inicio, tipo_pausa, estado, usuario_creacion)
+                 VALUES (?, ?, 'Ninguna', 'activo', ?)",
+                "isi",
+                [$idTarea, $ahoraStr, $idUsuario]
+            );
+
+            $this->executeStatement(
+                "UPDATE tarea SET estado_tarea = 'En Curso', fecha_fin_estimada = ? WHERE id_tarea = ?",
+                "si",
+                [$nuevaFechaFinEst, $idTarea]
+            );
 
             if (!empty($info['id_bahia'])) {
-                $idBahia = (int)$info['id_bahia'];
-                $stmtB = $this->db->prepare("UPDATE bahia SET estado_bahia = 'Ocupada' WHERE id_bahia = ?");
-                $stmtB->bind_param("i", $idBahia);
-                $stmtB->execute();
+                $this->executeStatement(
+                    "UPDATE bahia SET estado_bahia = 'Ocupada' WHERE id_bahia = ?",
+                    "i",
+                    [(int)$info['id_bahia']]
+                );
             }
 
             if ($transaccionPropia) {
@@ -1484,8 +2338,232 @@ class MotorAsignacionService
             }
 
             return [
-                'id_asignacion' => $idAsignacion,
-                'estado_asignacion' => 'En Curso',
+                'id_tarea' => $idTarea,
+                'estado_tarea' => 'En Curso',
+                'fecha_fin_estimada' => $nuevaFechaFinEst,
+            ];
+        } catch (Throwable $e) {
+            if ($transaccionPropia) {
+                $this->db->rollback();
+            }
+            throw $e;
+        }
+    }
+
+    public function finalizarTarea(
+        int $idTarea,
+        string $notasHallazgos,
+        int $idSucursal,
+        int $idUsuario,
+        bool $forzarCalidad = false,
+        bool $transaccionPropia = true
+    ): array {
+        $notas = mb_substr(trim($notasHallazgos), 0, 150, 'UTF-8');
+
+        if ($transaccionPropia) {
+            $this->db->begin_transaction();
+        }
+
+        try {
+            $sqlInfo = "SELECT t.id_tarea, t.id_bahia, t.estado_tarea, os.id_orden
+                        FROM tarea t
+                        INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                        WHERE t.id_tarea = ? AND t.estado = 'activo'
+                        LIMIT 1
+                        FOR UPDATE";
+            $info = $this->fetchOne($sqlInfo, "i", [$idTarea]);
+
+            if (!$info) {
+                throw new Exception("La tarea indicada no existe o no está activa.");
+            }
+
+            $rowsMecs = $this->fetchAll(
+                "SELECT id_empleado FROM tarea_mecanico WHERE id_tarea = ? AND estado = 'activo'",
+                "i",
+                [$idTarea]
+            );
+            $idsEmpleados = array_map(fn(array $rm): int => (int)$rm['id_empleado'], $rowsMecs);
+
+            $ahora = new DateTime();
+            $ahoraStr = $ahora->format('Y-m-d H:i:s');
+            $horarioDepto = $this->obtenerHorarioDepartamento('Mecánica');
+
+            $tramosAbiertos = $this->fetchAll(
+                "SELECT id_tiempo, hora_inicio
+                 FROM registro_tiempos
+                 WHERE id_tarea = ? AND estado = 'activo' AND hora_fin IS NULL
+                 FOR UPDATE",
+                "i",
+                [$idTarea]
+            );
+
+            if (!empty($tramosAbiertos)) {
+                $stmtUpdRT = $this->db->prepare(
+                    "UPDATE registro_tiempos
+                     SET hora_fin = ?, minutos_efectivos = ?, notas_hallazgos = ?
+                     WHERE id_tiempo = ?"
+                );
+                try {
+                    foreach ($tramosAbiertos as $tramo) {
+                        $minEf = $tramo['hora_inicio']
+                            ? $this->calcularMinutosLaborables(new DateTime($tramo['hora_inicio']), $ahora, $horarioDepto)
+                            : 0;
+                        $idTiempo = (int)$tramo['id_tiempo'];
+                        $stmtUpdRT->bind_param("sisi", $ahoraStr, $minEf, $notas, $idTiempo);
+                        $stmtUpdRT->execute();
+                    }
+                } finally {
+                    $stmtUpdRT->close();
+                }
+            } elseif ($notas !== '') {
+                $this->executeStatement(
+                    "UPDATE registro_tiempos
+                     SET notas_hallazgos = ?
+                     WHERE id_tarea = ? AND estado = 'activo'
+                     ORDER BY id_tiempo DESC
+                     LIMIT 1",
+                    "si",
+                    [$notas, $idTarea]
+                );
+            }
+
+            $tiempoRealTotal = $this->recalcularTiempoRealTarea($idTarea);
+
+            $this->executeStatement(
+                "UPDATE tarea
+                 SET estado_tarea = 'Completado',
+                     fecha_fin_real = ?,
+                     tiempo_real_min = ?
+                 WHERE id_tarea = ?",
+                "sii",
+                [$ahoraStr, $tiempoRealTotal, $idTarea]
+            );
+
+            $this->executeStatement(
+                "UPDATE tarea_mecanico
+                 SET estado_participacion = 'Completado',
+                     fecha_respuesta = COALESCE(fecha_respuesta, ?)
+                 WHERE id_tarea = ? AND estado = 'activo'",
+                "si",
+                [$ahoraStr, $idTarea]
+            );
+
+            $idOrden = (int)$info['id_orden'];
+            $idBahia = !empty($info['id_bahia']) ? (int)$info['id_bahia'] : 0;
+
+            if ($idBahia > 0) {
+                $this->liberarBahiaSiSinTareasActivas($idBahia);
+            }
+
+            $rowAct = $this->fetchOne(
+                "SELECT COUNT(*) AS act
+                 FROM tarea t
+                 INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                 WHERE os.id_orden = ?
+                   AND os.estado = 'activo'
+                   AND t.estado = 'activo'
+                   AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')",
+                "i",
+                [$idOrden]
+            );
+            $activosOrden = (int)($rowAct['act'] ?? 0);
+
+            if ($activosOrden === 0) {
+                $rowsMaq = $this->fetchAll(
+                    "SELECT id_maquinaria FROM orden_maquinaria WHERE id_orden = ?",
+                    "i",
+                    [$idOrden]
+                );
+                if (!empty($rowsMaq)) {
+                    $stmtUM = $this->db->prepare("UPDATE maquinaria SET estado_maquina = 'Activo' WHERE id_maquinaria = ?");
+                    try {
+                        foreach ($rowsMaq as $rowM) {
+                            if (!empty($rowM['id_maquinaria'])) {
+                                $idM = (int)$rowM['id_maquinaria'];
+                                $stmtUM->bind_param("i", $idM);
+                                $stmtUM->execute();
+                            }
+                        }
+                    } finally {
+                        $stmtUM->close();
+                    }
+                }
+            }
+
+            $rowTotS = $this->fetchOne(
+                "SELECT COUNT(*) AS total FROM orden_servicio WHERE id_orden = ? AND estado = 'activo'",
+                "i",
+                [$idOrden]
+            );
+            $totalS = (int)($rowTotS['total'] ?? 0);
+
+            $rowCompS = $this->fetchOne(
+                "SELECT COUNT(DISTINCT os.id_orden_servicio) AS comp
+                 FROM orden_servicio os
+                 INNER JOIN tarea t ON os.id_orden_servicio = t.id_orden_servicio
+                 WHERE os.id_orden = ?
+                   AND os.estado = 'activo'
+                   AND t.estado != 'eliminado'
+                   AND t.estado_tarea = 'Completado'",
+                "i",
+                [$idOrden]
+            );
+            $compS = (int)($rowCompS['comp'] ?? 0);
+
+            $rowPendS = $this->fetchOne(
+                "SELECT COUNT(*) AS pend
+                 FROM tarea t
+                 INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                 WHERE os.id_orden = ?
+                   AND os.estado = 'activo'
+                   AND t.estado != 'eliminado'
+                   AND t.estado_tarea IN ('En Cola', 'Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')",
+                "i",
+                [$idOrden]
+            );
+            $pendS = (int)($rowPendS['pend'] ?? 0);
+
+            if (($forzarCalidad && $activosOrden === 0) || ($pendS === 0 && $compS >= $totalS && $totalS > 0)) {
+                $rowMS = $this->fetchOne(
+                    "SELECT IFNULL(SUM(precio_estimado * IFNULL(cantidad, 1)), 0) AS t FROM orden_servicio WHERE id_orden = ? AND estado = 'activo'",
+                    "i",
+                    [$idOrden]
+                );
+                $montoS = (float)($rowMS['t'] ?? 0);
+
+                $rowMR = $this->fetchOne(
+                    "SELECT IFNULL(SUM(cantidad * precio_base), 0) AS t FROM orden_repuesto WHERE id_orden = ? AND estado = 'activo'",
+                    "i",
+                    [$idOrden]
+                );
+                $montoR = (float)($rowMR['t'] ?? 0);
+
+                $montoTotal = $montoS + $montoR;
+                $this->executeStatement("UPDATE orden SET monto_total = ? WHERE id_orden = ?", "di", [$montoTotal, $idOrden]);
+
+                $rowCC = $this->fetchOne("SELECT id_estado FROM estado WHERE nombre = 'Control Calidad' LIMIT 1");
+                if ($rowCC) {
+                    $this->executeStatement(
+                        "INSERT INTO orden_estado (id_orden, id_estado, usuario_creacion) VALUES (?, ?, ?)",
+                        "iii",
+                        [$idOrden, (int)$rowCC['id_estado'], $idUsuario]
+                    );
+                }
+            }
+
+            $reanudacionesUrgentes = $this->obtenerReanudacionesPendientesEmpleados($idsEmpleados);
+            $colaAsignada = $this->procesarColaSucursal($idSucursal, $idUsuario, false);
+
+            if ($transaccionPropia) {
+                $this->db->commit();
+            }
+
+            return [
+                'id_tarea' => $idTarea,
+                'id_orden' => $idOrden,
+                'tiempo_real_min' => $tiempoRealTotal,
+                'reanudaciones_urgentes' => $reanudacionesUrgentes,
+                'cola_asignada' => $colaAsignada,
             ];
         } catch (Throwable $e) {
             if ($transaccionPropia) {
@@ -1496,99 +2574,94 @@ class MotorAsignacionService
     }
 
     public function rechazarAsignacion(
-        int $idAsignacion,
+        int $idTarea,
         ?int $idEmpleadoRechaza,
         int $idUsuario,
-        bool $transaccionPropia = true
+        bool $transaccionPropia = true,
+        bool $esTimeout = false
     ): array {
         if ($transaccionPropia) {
             $this->db->begin_transaction();
         }
 
         try {
-            $sqlInfo = "SELECT ap.id_asignacion, ap.id_tipo_servicio, ap.estado_asignacion, ap.prioridad,
-                               ao.id_orden, t.id_bahia
-                        FROM asignacion_personal ap
-                        INNER JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion AND ao.estado = 'activo'
-                        LEFT JOIN taller t ON ao.id_orden = t.id_orden AND t.estado = 'activo'
-                        WHERE ap.id_asignacion = ? AND ap.estado = 'activo'
-                        LIMIT 1";
-            $stmtInfo = $this->db->prepare($sqlInfo);
-            $stmtInfo->bind_param("i", $idAsignacion);
-            $stmtInfo->execute();
-            $info = $stmtInfo->get_result()->fetch_assoc();
+            $sqlInfo = "SELECT t.id_tarea, t.id_orden_servicio, t.id_bahia, t.estado_tarea, t.prioridad,
+                               os.id_orden, os.id_tipo_servicio, o.id_sucursal
+                        FROM tarea t
+                        INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                        INNER JOIN orden o ON os.id_orden = o.id_orden
+                        WHERE t.id_tarea = ? AND t.estado = 'activo'
+                        LIMIT 1
+                        FOR UPDATE";
+            $info = $this->fetchOne($sqlInfo, "i", [$idTarea]);
 
             if (!$info) {
-                throw new Exception("La asignación indicada no existe.");
+                throw new Exception("La tarea indicada no existe.");
             }
-            if ($info['estado_asignacion'] !== 'Pendiente') {
-                throw new Exception("Solo se pueden rechazar o reasignar asignaciones en estado 'Pendiente'.");
+            if ($info['estado_tarea'] !== 'Pendiente') {
+                throw new Exception("Solo se pueden rechazar o reasignar tareas en estado 'Pendiente'.");
             }
 
-            $stmtMecs = $this->db->prepare("SELECT id_empleado FROM detalle_asignacion_p WHERE id_asignacion = ? AND estado != 'eliminado'");
-            $stmtMecs->bind_param("i", $idAsignacion);
-            $stmtMecs->execute();
-            $resMecs = $stmtMecs->get_result();
+            $estadoPart = $esTimeout ? 'Timeout' : 'Rechazado';
 
-            $excluidos = [];
-            while ($r = $resMecs->fetch_assoc()) {
-                $excluidos[] = (int)$r['id_empleado'];
+            if ($idEmpleadoRechaza !== null && $idEmpleadoRechaza > 0 && !$esTimeout) {
+                $this->executeStatement(
+                    "UPDATE tarea_mecanico
+                     SET estado_participacion = ?, fecha_respuesta = NOW(), estado = 'inactivo'
+                     WHERE id_tarea = ? AND id_empleado = ?",
+                    "sii",
+                    [$estadoPart, $idTarea, $idEmpleadoRechaza]
+                );
+
+                $this->executeStatement(
+                    "DELETE FROM tarea_mecanico
+                     WHERE id_tarea = ? AND id_empleado != ? AND estado_participacion = 'Asignado'",
+                    "ii",
+                    [$idTarea, $idEmpleadoRechaza]
+                );
+            } else {
+                $this->executeStatement(
+                    "UPDATE tarea_mecanico
+                     SET estado_participacion = ?, fecha_respuesta = NOW(), estado = 'inactivo'
+                     WHERE id_tarea = ? AND estado = 'activo'",
+                    "si",
+                    [$estadoPart, $idTarea]
+                );
             }
+
+            $rowsExcl = $this->fetchAll(
+                "SELECT DISTINCT id_empleado
+                 FROM tarea_mecanico
+                 WHERE id_tarea = ?
+                   AND estado_participacion IN ('Rechazado', 'Timeout')",
+                "i",
+                [$idTarea]
+            );
+            $excluidos = array_map(fn(array $re): int => (int)$re['id_empleado'], $rowsExcl);
             if ($idEmpleadoRechaza !== null && $idEmpleadoRechaza > 0 && !in_array($idEmpleadoRechaza, $excluidos, true)) {
                 $excluidos[] = $idEmpleadoRechaza;
             }
 
-            $stmtInact = $this->db->prepare("UPDATE detalle_asignacion_p SET estado = 'inactivo' WHERE id_asignacion = ? AND estado = 'activo'");
-            $stmtInact->bind_param("i", $idAsignacion);
-            $stmtInact->execute();
+            $idBahiaAnterior = !empty($info['id_bahia']) ? (int)$info['id_bahia'] : 0;
 
-            $stmtCola = $this->db->prepare(
-                "UPDATE asignacion_personal
-                 SET estado_asignacion = 'En Cola',
+            $this->executeStatement(
+                "UPDATE tarea
+                 SET id_bahia = NULL,
+                     estado_tarea = 'En Cola',
                      puntaje_calculado = NULL,
                      es_temporal_pausa = 0,
                      fecha_limite_confirmacion = NULL
-                 WHERE id_asignacion = ?"
+                 WHERE id_tarea = ?",
+                "i",
+                [$idTarea]
             );
-            $stmtCola->bind_param("i", $idAsignacion);
-            $stmtCola->execute();
 
-            $idOrden = (int)$info['id_orden'];
-            if (!empty($info['id_bahia'])) {
-                $stmtOtros = $this->db->prepare(
-                    "SELECT COUNT(*) AS activos
-                     FROM asignacion_orden ao
-                     INNER JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion
-                     WHERE ao.id_orden = ?
-                       AND ao.estado = 'activo'
-                       AND ap.estado = 'activo'
-                       AND ap.id_asignacion != ?
-                       AND ap.estado_asignacion IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')"
-                );
-                $stmtOtros->bind_param("ii", $idOrden, $idAsignacion);
-                $stmtOtros->execute();
-                $activosRestantes = (int)($stmtOtros->get_result()->fetch_assoc()['activos'] ?? 0);
-                if ($activosRestantes === 0) {
-                    $idBahia = (int)$info['id_bahia'];
-                    $stmtLib = $this->db->prepare("UPDATE bahia SET estado_bahia = 'Disponible' WHERE id_bahia = ?");
-                    $stmtLib->bind_param("i", $idBahia);
-                    $stmtLib->execute();
-                }
-            }
-
-            $stmtPrevInact = $this->db->prepare("SELECT DISTINCT id_empleado FROM detalle_asignacion_p WHERE id_asignacion = ? AND estado = 'inactivo'");
-            $stmtPrevInact->bind_param("i", $idAsignacion);
-            $stmtPrevInact->execute();
-            $resPrev = $stmtPrevInact->get_result();
-            while ($rp = $resPrev->fetch_assoc()) {
-                $idP = (int)$rp['id_empleado'];
-                if (!in_array($idP, $excluidos, true)) {
-                    $excluidos[] = $idP;
-                }
+            if ($idBahiaAnterior > 0) {
+                $this->liberarBahiaSiSinTareasActivas($idBahiaAnterior);
             }
 
             $resReasig = $this->asignarServicioAutomatico(
-                $idOrden,
+                (int)$info['id_orden'],
                 (int)$info['id_tipo_servicio'],
                 $idUsuario,
                 [
@@ -1599,32 +2672,6 @@ class MotorAsignacionService
                 false
             );
 
-            if (empty($resReasig['asignado'])) {
-                foreach ($excluidos as $idEx) {
-                    $stmtKeep = $this->db->prepare("INSERT INTO detalle_asignacion_p (id_asignacion, id_empleado, estado) VALUES (?, ?, 'inactivo')");
-                    $stmtKeep->bind_param("ii", $idAsignacion, $idEx);
-                    $stmtKeep->execute();
-                }
-                $stmtCleanDup = $this->db->prepare(
-                    "DELETE d1 FROM detalle_asignacion_p d1
-                     INNER JOIN detalle_asignacion_p d2
-                       ON d1.id_asignacion = d2.id_asignacion
-                      AND d1.id_empleado = d2.id_empleado
-                      AND d1.estado = 'inactivo'
-                      AND d2.estado = 'inactivo'
-                      AND d1.sec_detalle > d2.sec_detalle
-                     WHERE d1.id_asignacion = ?"
-                );
-                $stmtCleanDup->bind_param("i", $idAsignacion);
-                $stmtCleanDup->execute();
-            } else {
-                foreach ($excluidos as $idEx) {
-                    $stmtHist = $this->db->prepare("INSERT INTO detalle_asignacion_p (id_asignacion, id_empleado, estado) VALUES (?, ?, 'inactivo')");
-                    $stmtHist->bind_param("ii", $idAsignacion, $idEx);
-                    $stmtHist->execute();
-                }
-            }
-
             if ($transaccionPropia) {
                 $this->db->commit();
             }
@@ -1632,7 +2679,7 @@ class MotorAsignacionService
             return [
                 'reasignado' => !empty($resReasig['asignado']),
                 'en_cola' => !empty($resReasig['en_cola']),
-                'id_asignacion' => $idAsignacion,
+                'id_tarea' => $idTarea,
                 'excluidos' => $excluidos,
                 'resultado' => $resReasig,
             ];
@@ -1651,27 +2698,25 @@ class MotorAsignacionService
         }
 
         try {
-            $sql = "SELECT ap.id_asignacion, ao.id_orden
-                    FROM asignacion_personal ap
-                    INNER JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion AND ao.estado = 'activo'
-                    INNER JOIN orden o ON ao.id_orden = o.id_orden AND o.estado = 'activo'
-                    WHERE ap.estado = 'activo'
-                      AND ap.estado_asignacion = 'Pendiente'
-                      AND ap.fecha_limite_confirmacion IS NOT NULL
-                      AND ap.fecha_limite_confirmacion < NOW()
+            $sql = "SELECT t.id_tarea, os.id_orden
+                    FROM tarea t
+                    INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio AND os.estado = 'activo'
+                    INNER JOIN orden o ON os.id_orden = o.id_orden AND o.estado = 'activo'
+                    WHERE t.estado = 'activo'
+                      AND t.estado_tarea = 'Pendiente'
+                      AND t.fecha_limite_confirmacion IS NOT NULL
+                      AND t.fecha_limite_confirmacion < NOW()
                       AND o.id_sucursal = ?
-                    ORDER BY ap.fecha_limite_confirmacion ASC";
-            $stmt = $this->db->prepare($sql);
-            $stmt->bind_param("i", $idSucursal);
-            $stmt->execute();
-            $vencidas = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+                    ORDER BY t.fecha_limite_confirmacion ASC
+                    FOR UPDATE";
+            $vencidas = $this->fetchAll($sql, "i", [$idSucursal]);
 
             $reasignadas = 0;
             $enCola = 0;
             $detalles = [];
 
             foreach ($vencidas as $v) {
-                $res = $this->rechazarAsignacion((int)$v['id_asignacion'], null, $idUsuario, false);
+                $res = $this->rechazarAsignacion((int)$v['id_tarea'], null, $idUsuario, false, true);
                 if ($res['reasignado']) {
                     $reasignadas++;
                 } elseif ($res['en_cola']) {
@@ -1708,26 +2753,23 @@ class MotorAsignacionService
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
         $types = str_repeat('i', count($ids));
 
-        $sql = "SELECT ap.id_asignacion,
-                       ao.id_orden,
+        $sql = "SELECT t.id_tarea,
+                       os.id_orden,
                        ts.nombre AS servicio,
-                       ap.prioridad,
+                       t.prioridad,
                        CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS mecanico
-                FROM detalle_asignacion_p dap
-                INNER JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                INNER JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion AND ao.estado = 'activo'
-                INNER JOIN tipo_servicio ts ON ap.id_tipo_servicio = ts.id_tipo_servicio
-                INNER JOIN empleado e ON dap.id_empleado = e.id_empleado
+                FROM tarea_mecanico tm
+                INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio AND os.estado = 'activo'
+                INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
+                INNER JOIN empleado e ON tm.id_empleado = e.id_empleado
                 INNER JOIN persona p ON e.id_persona = p.id_persona
-                WHERE dap.id_empleado IN ($placeholders)
-                  AND dap.estado = 'activo'
-                  AND ap.estado = 'activo'
-                  AND ap.estado_asignacion = 'Listo_Reanudar'
-                ORDER BY ap.id_asignacion ASC";
-        $stmt = $this->db->prepare($sql);
-        $stmt->bind_param($types, ...$ids);
-        $stmt->execute();
-        return $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+                WHERE tm.id_empleado IN ($placeholders)
+                  AND tm.estado = 'activo'
+                  AND t.estado = 'activo'
+                  AND t.estado_tarea = 'Listo_Reanudar'
+                ORDER BY t.id_tarea ASC";
+        return $this->fetchAll($sql, $types, $ids);
     }
 
     public function validarEspecialidadesManual(int $idTipoServicio, array $idsEmpleados): array
@@ -1738,10 +2780,7 @@ class MotorAsignacionService
                    FROM servicio_especialidad se
                    INNER JOIN especialidad esp ON se.id_especialidad = esp.id_especialidad
                    WHERE se.id_tipo_servicio = ? AND esp.estado = 'activo'";
-        $stmtReq = $this->db->prepare($sqlReq);
-        $stmtReq->bind_param("i", $idTipoServicio);
-        $stmtReq->execute();
-        $rowsReq = $stmtReq->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rowsReq = $this->fetchAll($sqlReq, "i", [$idTipoServicio]);
 
         $obligatorias = [];
         foreach ($rowsReq as $r) {
@@ -1765,13 +2804,10 @@ class MotorAsignacionService
                    FROM empleado e
                    INNER JOIN persona p ON e.id_persona = p.id_persona
                    WHERE e.id_empleado IN ($placeholders)";
-        $stmtEmp = $this->db->prepare($sqlEmp);
-        $stmtEmp->bind_param($types, ...$ids);
-        $stmtEmp->execute();
-        $resEmp = $stmtEmp->get_result();
+        $rowsEmp = $this->fetchAll($sqlEmp, $types, $ids);
 
         $nombresEmp = [];
-        while ($row = $resEmp->fetch_assoc()) {
+        foreach ($rowsEmp as $row) {
             $nombresEmp[(int)$row['id_empleado']] = trim($row['nombre_completo']);
         }
 
@@ -1781,13 +2817,10 @@ class MotorAsignacionService
                    WHERE ee.id_empleado IN ($placeholders)
                      AND ee.estado = 'activo'
                      AND esp.estado = 'activo'";
-        $stmtEsp = $this->db->prepare($sqlEsp);
-        $stmtEsp->bind_param($types, ...$ids);
-        $stmtEsp->execute();
-        $resEsp = $stmtEsp->get_result();
+        $rowsEsp = $this->fetchAll($sqlEsp, $types, $ids);
 
         $mapaEspEmp = [];
-        while ($row = $resEsp->fetch_assoc()) {
+        foreach ($rowsEsp as $row) {
             $mapaEspEmp[(int)$row['id_empleado']][(int)$row['id_especialidad']] = true;
         }
 
@@ -1815,102 +2848,216 @@ class MotorAsignacionService
         ];
     }
 
-    private function buscarAsignacionActivaServicio(int $idOrden, int $idTipoServicio): ?array
+    public function liberarBahiaSiSinTareasActivas(int $idBahia): void
     {
-        $sql = "SELECT ap.id_asignacion, ap.estado_asignacion
-                FROM asignacion_orden ao
-                INNER JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion
-                WHERE ao.id_orden = ?
-                  AND ao.estado = 'activo'
-                  AND ap.id_tipo_servicio = ?
-                  AND ap.estado = 'activo'
-                  AND ap.estado_asignacion != 'Cancelado'
-                ORDER BY ap.id_asignacion DESC
-                LIMIT 1";
-        $stmt = $this->db->prepare($sql);
-        $stmt->bind_param("ii", $idOrden, $idTipoServicio);
-        $stmt->execute();
-        $row = $stmt->get_result()->fetch_assoc();
-        return $row ?: null;
+        if ($idBahia <= 0) {
+            return;
+        }
+        $row = $this->fetchOne(
+            "SELECT COUNT(*) AS act
+             FROM tarea
+             WHERE id_bahia = ?
+               AND estado = 'activo'
+               AND estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')",
+            "i",
+            [$idBahia]
+        );
+        $activas = (int)($row['act'] ?? 0);
+
+        if ($activas === 0) {
+            $this->executeStatement(
+                "UPDATE bahia SET estado_bahia = 'Disponible' WHERE id_bahia = ? AND estado_bahia != 'Mantenimiento'",
+                "i",
+                [$idBahia]
+            );
+        }
     }
 
-    private function esReworkPermitido(int $idOrden, string $estadoAsignacion): bool
+    private function recalcularTiempoRealTarea(int $idTarea): int
     {
-        if ($estadoAsignacion !== 'Completado') {
+        $row = $this->fetchOne(
+            "SELECT IFNULL(SUM(IFNULL(minutos_efectivos, 0)), 0) AS total_min
+             FROM registro_tiempos
+             WHERE id_tarea = ? AND estado = 'activo' AND hora_fin IS NOT NULL",
+            "i",
+            [$idTarea]
+        );
+        return max(0, (int)($row['total_min'] ?? 0));
+    }
+
+    private function asegurarOrdenServicio(int $idOrden, int $idTipoServicio, bool $forUpdate = false): int
+    {
+        $lock = $forUpdate ? ' FOR UPDATE' : '';
+        $row = $this->fetchOne(
+            "SELECT id_orden_servicio
+             FROM orden_servicio
+             WHERE id_orden = ? AND id_tipo_servicio = ? AND estado != 'eliminado'
+             LIMIT 1" . $lock,
+            "ii",
+            [$idOrden, $idTipoServicio]
+        );
+        if ($row) {
+            $idOS = (int)$row['id_orden_servicio'];
+            $this->executeStatement("UPDATE orden_servicio SET estado = 'activo' WHERE id_orden_servicio = ?", "i", [$idOS]);
+            return $idOS;
+        }
+
+        $rowPrecio = $this->fetchOne(
+            "SELECT IFNULL(precio, 0) AS precio FROM tipo_servicio WHERE id_tipo_servicio = ? LIMIT 1",
+            "i",
+            [$idTipoServicio]
+        );
+        $precio = (float)($rowPrecio['precio'] ?? 0);
+
+        return $this->executeStatement(
+            "INSERT INTO orden_servicio (id_orden, id_tipo_servicio, cantidad, precio_estimado, estado)
+             VALUES (?, ?, 1, ?, 'activo')",
+            "iid",
+            [$idOrden, $idTipoServicio, $precio]
+        );
+    }
+
+    private function buscarTareaActivaOrdenServicio(int $idOrdenServicio, bool $forUpdate = false): ?array
+    {
+        $lock = $forUpdate ? ' FOR UPDATE' : '';
+        $sql = "SELECT id_tarea, estado_tarea
+                FROM tarea
+                WHERE id_orden_servicio = ?
+                  AND estado = 'activo'
+                  AND estado_tarea != 'Cancelado'
+                ORDER BY id_tarea DESC
+                LIMIT 1" . $lock;
+        return $this->fetchOne($sql, "i", [$idOrdenServicio]);
+    }
+
+    private function esReworkPermitido(int $idOrden, string $estadoTarea): bool
+    {
+        if ($estadoTarea !== 'Completado') {
             return false;
         }
 
-        $stmtCC = $this->db->prepare(
+        $rowCC = $this->fetchOne(
             "SELECT COUNT(*) AS cc
              FROM orden_estado oe
              INNER JOIN estado e ON oe.id_estado = e.id_estado
-             WHERE oe.id_orden = ? AND e.nombre = 'Control Calidad'"
+             WHERE oe.id_orden = ? AND e.nombre = 'Control Calidad'",
+            "i",
+            [$idOrden]
         );
-        $stmtCC->bind_param("i", $idOrden);
-        $stmtCC->execute();
-        $pasoCC = (int)($stmtCC->get_result()->fetch_assoc()['cc'] ?? 0) > 0;
+        $pasoCC = (int)($rowCC['cc'] ?? 0) > 0;
         if (!$pasoCC) {
             return false;
         }
 
-        $stmtEst = $this->db->prepare(
+        $rowEst = $this->fetchOne(
             "SELECT e.nombre
              FROM orden_estado oe
              INNER JOIN estado e ON oe.id_estado = e.id_estado
              WHERE oe.id_orden = ?
              ORDER BY oe.sec_orden_estado DESC
-             LIMIT 1"
+             LIMIT 1",
+            "i",
+            [$idOrden]
         );
-        $stmtEst->bind_param("i", $idOrden);
-        $stmtEst->execute();
-        $estActual = $stmtEst->get_result()->fetch_assoc()['nombre'] ?? '';
+        $estActual = $rowEst['nombre'] ?? '';
 
         return in_array($estActual, ['Reparación', 'Diagnóstico', 'En Proceso'], true);
     }
 
     private function registrarEnCola(
-        int $idOrden,
-        int $idTipoServicio,
+        int $idOrdenServicio,
+        int $idSucursal,
+        int $minutosEstimados,
         ?int $idRegla,
         string $prioridad,
+        string $motivoEspera,
         int $idUsuario,
-        ?int $idAsigExistente = null
+        ?int $idTareaExistente = null
     ): int {
-        if ($idAsigExistente !== null) {
-            return $idAsigExistente;
+        $motivosValidos = [
+            'Sin Mecanico Disponible',
+            'Sin Especialista',
+            'Sin Bahia Mecanica',
+            'Espera Repuesto',
+            'Espera Servicio Externo',
+        ];
+        if (!in_array($motivoEspera, $motivosValidos, true)) {
+            $motivoEspera = 'Sin Mecanico Disponible';
         }
 
-        $sqlIns = "INSERT INTO asignacion_personal
-                   (id_empleado, id_tipo_servicio, id_regla, fecha_asignacion, hora_asignacion,
-                    estado_asignacion, modo_asignacion, prioridad, es_temporal_pausa, estado, usuario_creacion)
-                   VALUES (NULL, ?, ?, NOW(), CURTIME(), 'En Cola', 'Automatica', ?, 0, 'activo', ?)";
-        $stmtIns = $this->db->prepare($sqlIns);
-        $stmtIns->bind_param("iisi", $idTipoServicio, $idRegla, $prioridad, $idUsuario);
-        $stmtIns->execute();
-        $idAsig = (int)$stmtIns->insert_id;
+        $minEst = max(1, $minutosEstimados);
 
-        $stmtAO = $this->db->prepare("INSERT INTO asignacion_orden (id_orden, id_asignacion, estado) VALUES (?, ?, 'activo')");
-        $stmtAO->bind_param("ii", $idOrden, $idAsig);
-        $stmtAO->execute();
+        if ($idTareaExistente !== null && $idTareaExistente > 0) {
+            $idTarea = $idTareaExistente;
+            $this->executeStatement(
+                "UPDATE tarea
+                 SET id_bahia = NULL,
+                     id_regla = ?,
+                     estado_tarea = 'En Cola',
+                     prioridad = ?
+                 WHERE id_tarea = ?",
+                "isi",
+                [$idRegla, $prioridad, $idTarea]
+            );
+        } else {
+            $sqlIns = "INSERT INTO tarea
+                       (id_orden_servicio, id_bahia, id_regla, estado_tarea, modo_asignacion,
+                        prioridad, es_temporal_pausa, fecha_asignacion, tiempo_estimado_min,
+                        tiempo_real_min, estado, usuario_creacion)
+                       VALUES (?, NULL, ?, 'En Cola', 'Automatica', ?, 0, NOW(), ?, 0, 'activo', ?)";
+            $idTarea = $this->executeStatement(
+                $sqlIns,
+                "iisii",
+                [$idOrdenServicio, $idRegla, $prioridad, $minEst, $idUsuario]
+            );
+        }
 
-        return $idAsig;
+        $rowCola = $this->fetchOne(
+            "SELECT id_cola
+             FROM cola_trabajo
+             WHERE id_tarea = ? AND estado_cola = 'Esperando'
+             LIMIT 1
+             FOR UPDATE",
+            "i",
+            [$idTarea]
+        );
+        if ($rowCola) {
+            $idCola = (int)$rowCola['id_cola'];
+            $this->executeStatement(
+                "UPDATE cola_trabajo SET prioridad = ?, motivo_espera = ? WHERE id_cola = ?",
+                "ssi",
+                [$prioridad, $motivoEspera, $idCola]
+            );
+        } else {
+            $this->executeStatement(
+                "INSERT INTO cola_trabajo
+                 (id_tarea, id_sucursal, prioridad, motivo_espera, fecha_ingreso, estado_cola)
+                 VALUES (?, ?, ?, ?, NOW(), 'Esperando')",
+                "iiss",
+                [$idTarea, $idSucursal, $prioridad, $motivoEspera]
+            );
+        }
+
+        return $idTarea;
     }
 
     private function resolverPrecioOrden(int $idOrden, float $precioServicio): ?int
     {
-        $stmtEx = $this->db->prepare("SELECT id_precio FROM taller WHERE id_orden = ? AND estado = 'activo' AND id_precio IS NOT NULL LIMIT 1");
-        $stmtEx->bind_param("i", $idOrden);
-        $stmtEx->execute();
-        if ($rowEx = $stmtEx->get_result()->fetch_assoc()) {
+        $rowEx = $this->fetchOne(
+            "SELECT id_precio FROM taller WHERE id_orden = ? AND estado = 'activo' AND id_precio IS NOT NULL LIMIT 1",
+            "i",
+            [$idOrden]
+        );
+        if ($rowEx) {
             return (int)$rowEx['id_precio'];
         }
 
-        $stmtP = $this->db->prepare(
-            "SELECT id_precio FROM precio WHERE estado = 'activo' ORDER BY ABS(monto - ?) ASC, id_precio ASC LIMIT 1"
+        $rowP = $this->fetchOne(
+            "SELECT id_precio FROM precio WHERE estado = 'activo' ORDER BY ABS(monto - ?) ASC, id_precio ASC LIMIT 1",
+            "d",
+            [$precioServicio]
         );
-        $stmtP->bind_param("d", $precioServicio);
-        $stmtP->execute();
-        if ($rowP = $stmtP->get_result()->fetch_assoc()) {
+        if ($rowP) {
             return (int)$rowP['id_precio'];
         }
 
@@ -1919,53 +3066,55 @@ class MotorAsignacionService
 
     private function vincularOrdenBahia(int $idOrden, int $idBahia, ?int $idPrecio, int $idUsuario): void
     {
-        $stmtCheck = $this->db->prepare("SELECT id_taller FROM taller WHERE id_orden = ? AND estado = 'activo' LIMIT 1");
-        $stmtCheck->bind_param("i", $idOrden);
-        $stmtCheck->execute();
+        $row = $this->fetchOne(
+            "SELECT id_taller FROM taller WHERE id_orden = ? AND estado = 'activo' LIMIT 1",
+            "i",
+            [$idOrden]
+        );
 
-        if ($row = $stmtCheck->get_result()->fetch_assoc()) {
-            $idTaller = (int)$row['id_taller'];
-            $stmtUpd = $this->db->prepare("UPDATE taller SET id_bahia = ?, id_precio = COALESCE(?, id_precio) WHERE id_taller = ?");
-            $stmtUpd->bind_param("iii", $idBahia, $idPrecio, $idTaller);
-            $stmtUpd->execute();
-        } else {
-            $stmtIns = $this->db->prepare(
-                "INSERT INTO taller (id_orden, id_bahia, id_precio, estado, usuario_creacion)
-                 VALUES (?, ?, ?, 'activo', ?)"
+        if ($row) {
+            $this->executeStatement(
+                "UPDATE taller SET id_bahia = ?, id_precio = COALESCE(?, id_precio) WHERE id_taller = ?",
+                "iii",
+                [$idBahia, $idPrecio, (int)$row['id_taller']]
             );
-            $stmtIns->bind_param("iiii", $idOrden, $idBahia, $idPrecio, $idUsuario);
-            $stmtIns->execute();
+        } else {
+            $this->executeStatement(
+                "INSERT INTO taller (id_orden, id_bahia, id_precio, estado, usuario_creacion)
+                 VALUES (?, ?, ?, 'activo', ?)",
+                "iiii",
+                [$idOrden, $idBahia, $idPrecio, $idUsuario]
+            );
         }
 
-        $stmtB = $this->db->prepare("UPDATE bahia SET estado_bahia = 'Ocupada' WHERE id_bahia = ?");
-        $stmtB->bind_param("i", $idBahia);
-        $stmtB->execute();
+        $this->executeStatement("UPDATE bahia SET estado_bahia = 'Ocupada' WHERE id_bahia = ?", "i", [$idBahia]);
     }
 
     private function asegurarEstadoEnReparacion(int $idOrden, int $idUsuario): void
     {
-        $stmtAct = $this->db->prepare(
+        $rowAct = $this->fetchOne(
             "SELECT e.nombre
              FROM orden_estado oe
              INNER JOIN estado e ON oe.id_estado = e.id_estado
              WHERE oe.id_orden = ?
              ORDER BY oe.sec_orden_estado DESC
-             LIMIT 1"
+             LIMIT 1",
+            "i",
+            [$idOrden]
         );
-        $stmtAct->bind_param("i", $idOrden);
-        $stmtAct->execute();
-        $actual = $stmtAct->get_result()->fetch_assoc()['nombre'] ?? '';
+        $actual = $rowAct['nombre'] ?? '';
 
         if (in_array($actual, ['Reparación', 'En Reparación', 'Control Calidad', 'Listo', 'Entregado'], true)) {
             return;
         }
 
-        $resEst = $this->db->query("SELECT id_estado FROM estado WHERE nombre = 'Reparación' LIMIT 1");
-        if ($resEst && $rowEst = $resEst->fetch_assoc()) {
-            $idEstado = (int)$rowEst['id_estado'];
-            $stmtIns = $this->db->prepare("INSERT INTO orden_estado (id_orden, id_estado, usuario_creacion) VALUES (?, ?, ?)");
-            $stmtIns->bind_param("iii", $idOrden, $idEstado, $idUsuario);
-            $stmtIns->execute();
+        $rowEst = $this->fetchOne("SELECT id_estado FROM estado WHERE nombre = 'Reparación' LIMIT 1");
+        if ($rowEst) {
+            $this->executeStatement(
+                "INSERT INTO orden_estado (id_orden, id_estado, usuario_creacion) VALUES (?, ?, ?)",
+                "iii",
+                [$idOrden, (int)$rowEst['id_estado'], $idUsuario]
+            );
         }
     }
 }

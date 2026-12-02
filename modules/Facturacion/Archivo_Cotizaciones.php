@@ -181,54 +181,62 @@ function guardar_cotizacion($conexion) {
 }
 
 function aprobar_cotizacion($conexion, $id_usuario, $id_sucursal) {
-    $id_cotizacion = (int)$_POST['id_cotizacion'];
-    
+    $id_cotizacion = (int)($_POST['id_cotizacion'] ?? 0);
+
     $conexion->begin_transaction();
     try {
-        $cot = $conexion->query("SELECT * FROM cotizacion WHERE id_cotizacion = $id_cotizacion")->fetch_assoc();
+        $stmtCot = $conexion->prepare("SELECT * FROM cotizacion WHERE id_cotizacion = ? LIMIT 1 FOR UPDATE");
+        $stmtCot->bind_param("i", $id_cotizacion);
+        $stmtCot->execute();
+        $cot = $stmtCot->get_result()->fetch_assoc();
+
+        if (!$cot) {
+            throw new Exception("Cotización no encontrada.");
+        }
         if ($cot['tipo_cotizacion'] === 'POS') {
             throw new Exception("Error: Una cotización POS no puede ser enviada a Taller.");
         }
+        if ($cot['estado'] === 'Aprobada') {
+            throw new Exception("Esta cotización ya fue aprobada anteriormente.");
+        }
 
-        $detalles = $conexion->query("SELECT * FROM cotizacion_detalle WHERE id_cotizacion = $id_cotizacion")->fetch_all(MYSQLI_ASSOC);
-        $id_vehiculo = $cot['id_vehiculo'];
-
-        if (!$id_vehiculo) {
+        $id_vehiculo = (int)($cot['id_vehiculo'] ?? 0);
+        if ($id_vehiculo <= 0) {
             throw new Exception("Error: Cliente Ocasional no tiene vehículo registrado. Archive esta cotización o registre al cliente formalmente.");
         }
 
-        $resEmp = $conexion->query("SELECT id_empleado FROM empleado WHERE estado = 'activo' LIMIT 1");
-        $id_empleado = $resEmp->num_rows > 0 ? $resEmp->fetch_assoc()['id_empleado'] : 1;
-        
-        $conexion->query("INSERT INTO inspeccion (id_vehiculo, id_empleado, usuario_creacion, id_sucursal, kilometraje_recepcion, nivel_combustible, estado) VALUES ($id_vehiculo, $id_empleado, $id_usuario, $id_sucursal, 0, '1/4', 'activo')");
-        $id_inspeccion = $conexion->insert_id;
-
-        $descOrd = "Orden desde Cotización COT-" . $id_cotizacion;
-        $stmtOrd = $conexion->prepare("INSERT INTO orden (id_inspeccion, id_sucursal, descripcion, monto_total, estado, usuario_creacion) VALUES (?, ?, ?, ?, 'activo', ?)");
-        $stmtOrd->bind_param("iisdi", $id_inspeccion, $id_sucursal, $descOrd, $cot['monto_total'], $id_usuario);
-        $stmtOrd->execute();
-        $id_orden = $conexion->insert_id;
-
-        foreach ($detalles as $d) {
-            if ($d['tipo_item'] === 'servicio') {
-                $conexion->query("INSERT INTO orden_servicio (id_orden, id_tipo_servicio, estado) VALUES ($id_orden, {$d['id_item']}, 'activo')");
-            } else {
-                $conexion->query("INSERT INTO orden_repuesto (id_orden, id_articulo, cantidad, precio_base, sub_total, estado) VALUES ($id_orden, {$d['id_item']}, {$d['cantidad']}, {$d['precio_unitario']}, {$d['subtotal']}, 'activo')");
-            }
+        $id_sucursal_cot = !empty($cot['id_sucursal']) ? (int)$cot['id_sucursal'] : (int)$id_sucursal;
+        if ($id_sucursal_cot <= 0) {
+            $id_sucursal_cot = 1;
         }
 
-        $resEst = $conexion->query("SELECT id_estado FROM estado WHERE nombre = 'Diagnóstico' LIMIT 1");
-        if($resEst->num_rows > 0) {
-            $id_est = $resEst->fetch_assoc()['id_estado'];
-            $conexion->query("INSERT INTO orden_estado (id_orden, id_estado, usuario_creacion) VALUES ($id_orden, $id_est, $id_usuario)");
-        }
+        require_once("../../services/Taller/ColaInspeccionService.php");
+        $colaService = new ColaInspeccionService($conexion);
+        $cola = $colaService->encolarVehiculo(
+            $id_sucursal_cot,
+            $id_vehiculo,
+            (int)$id_usuario,
+            $id_cotizacion,
+            false
+        );
 
-        $conexion->query("UPDATE cotizacion SET estado = 'Aprobada' WHERE id_cotizacion = $id_cotizacion");
+        $stmtUpd = $conexion->prepare("UPDATE cotizacion SET estado = 'Aprobada' WHERE id_cotizacion = ?");
+        $stmtUpd->bind_param("i", $id_cotizacion);
+        $stmtUpd->execute();
 
         $conexion->commit();
-        echo json_encode(['success' => true, 'id_orden' => $id_orden, 'message' => "Aprobada. Se generó la Orden ORD-$id_orden."]);
-    } catch (Exception $e) {
-        $conexion->rollback(); echo json_encode(['success' => false, 'message' => $e->getMessage()]);
+        $posTxt = isset($cola['posicion']) ? " (Posición #{$cola['posicion']})" : "";
+        echo json_encode([
+            'success' => true,
+            'id_cola_inspeccion' => $cola['id_cola_inspeccion'],
+            'id_cotizacion' => $id_cotizacion,
+            'posicion' => $cola['posicion'] ?? null,
+            'tiempo_estimado_min' => $cola['tiempo_estimado_min'],
+            'message' => "Cotización COT-$id_cotizacion aprobada. El vehículo fue enviado a la Cola de Inspección{$posTxt} a espera de un Asesor Técnico.",
+        ]);
+    } catch (Throwable $e) {
+        $conexion->rollback();
+        echo json_encode(['success' => false, 'message' => $e->getMessage()]);
     }
 }
 

@@ -18,7 +18,7 @@ switch ($action) {
                            rg.estado_reclamo,
                            rg.tipo_item,
                            IF(rg.tipo_item = 'servicio', 
-                              (SELECT ts.nombre FROM orden_servicio os JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio WHERE os.sec_serv = rg.id_item_afectado),
+                              (SELECT ts.nombre FROM orden_servicio os JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio WHERE os.id_orden_servicio = rg.id_item_afectado),
                               (SELECT ra.nombre FROM orden_repuesto orp JOIN repuesto_articulo ra ON orp.id_articulo = ra.id_articulo WHERE orp.sec_detalle = rg.id_item_afectado)
                            ) as item_afectado
                     FROM reclamo_garantia rg
@@ -60,7 +60,7 @@ switch ($action) {
 
             // Buscar ítems con garantía
             $sqlItems = "
-                SELECT 'servicio' as tipo, os.sec_serv as id_item, ts.nombre as descripcion, 
+                SELECT 'servicio' as tipo, os.id_orden_servicio as id_item, ts.nombre as descripcion, 
                        os.fecha_vencimiento, os.kilometraje_vencimiento, pg.nombre as politica
                 FROM orden_servicio os
                 JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio

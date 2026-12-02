@@ -7,27 +7,27 @@ $action = $_GET['action'] ?? '';
 switch ($action) {
     case 'listar':
         $sql = "SELECT 
-                    m.id_maquinaria, m.nombre AS maquinaria,
+                    m.id_maquinaria,
+                    m.nombre AS maquinaria,
                     o.id_orden,
-                    CONCAT(per.nombre, ' ', per.apellido_p) AS mecanico,
+                    CONCAT(per.nombre, ' ', IFNULL(per.apellido_p, '')) AS mecanico,
                     ts.nombre AS servicio,
                     DATE_FORMAT(rt.hora_inicio, '%d/%m/%Y %h:%i %p') AS inicio,
                     DATE_FORMAT(rt.hora_fin, '%d/%m/%Y %h:%i %p') AS fin,
-                    TIMESTAMPDIFF(MINUTE, rt.hora_inicio, rt.hora_fin) AS minutos_uso
-                FROM Maquinaria m
-                JOIN Orden_Maquinaria om ON m.id_maquinaria = om.id_maquinaria
-                JOIN Orden o ON om.id_orden = o.id_orden
-                JOIN asignacion_orden ao ON o.id_orden = ao.id_orden
-                JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion
-                JOIN Tipo_Servicio ts ON ap.id_tipo_servicio = ts.id_tipo_servicio
-                JOIN detalle_asignacion_p dap ON ap.id_asignacion = dap.id_asignacion
-                JOIN Empleado e ON dap.id_empleado = e.id_empleado
-                JOIN Persona per ON e.id_persona = per.id_persona
-                JOIN registro_tiempos rt ON ap.id_asignacion = rt.id_asignacion
+                    IFNULL(rt.minutos_efectivos, TIMESTAMPDIFF(MINUTE, rt.hora_inicio, rt.hora_fin)) AS minutos_uso
+                FROM maquinaria m
+                INNER JOIN orden_maquinaria om ON m.id_maquinaria = om.id_maquinaria
+                INNER JOIN orden o ON om.id_orden = o.id_orden
+                INNER JOIN orden_servicio os ON o.id_orden = os.id_orden
+                INNER JOIN tarea t ON os.id_orden_servicio = t.id_orden_servicio AND t.estado != 'eliminado'
+                INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
+                INNER JOIN tarea_mecanico tm ON t.id_tarea = tm.id_tarea AND tm.estado = 'activo'
+                INNER JOIN empleado e ON tm.id_empleado = e.id_empleado
+                INNER JOIN persona per ON e.id_persona = per.id_persona
+                INNER JOIN registro_tiempos rt ON t.id_tarea = rt.id_tarea AND rt.estado = 'activo'
                 WHERE rt.hora_fin IS NOT NULL
                 ORDER BY rt.hora_inicio DESC";
         $res = $conexion->query($sql);
-        echo json_encode(['success' => true, 'data' => $res->fetch_all(MYSQLI_ASSOC)]);
+        echo json_encode(['success' => true, 'data' => $res ? $res->fetch_all(MYSQLI_ASSOC) : []]);
         break;
 }
-?>

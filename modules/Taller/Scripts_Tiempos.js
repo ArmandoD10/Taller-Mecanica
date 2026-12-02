@@ -3,6 +3,9 @@ let cacheMecanicos = [];
 let cacheMaquinaria = [];
 let cacheRepuestos = [];
 let cacheServicioEspecialidades = {};
+let cacheTareasOperativas = [];
+let cacheOrdenesOperativas = [];
+let ordenesColapsadas = {};
 let serviciosPendientesAuto = [];
 let seleccionAutoActual = null;
 let mecanicosSeleccionados = [];
@@ -12,8 +15,10 @@ let motivoAnulacionEdicion = "";
 const API_TIEMPOS = "../../modules/Taller/Archivo_Tiempos.php";
 
 document.addEventListener("DOMContentLoaded", () => {
+    configurarNavegacionTabs();
+
     verificarTimeouts(false).finally(() => {
-        listar();
+        refrescarTableros();
         cargarDependencias();
     });
 
@@ -43,8 +48,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 seleccionAutoActual = null;
                 return;
             }
-            const [idOrden, idTipoServicio, idAsigCola] = this.value.split("|").map(v => parseInt(v || "0", 10));
-            previsualizarRankingAuto(idOrden, idTipoServicio, idAsigCola || 0);
+            const [idOrden, idTipoServicio, idTareaCola] = this.value.split("|").map(v => parseInt(v || "0", 10));
+            previsualizarRankingAuto(idOrden, idTipoServicio, idTareaCola || 0);
         });
     }
 
@@ -64,9 +69,55 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    const txtFiltroOrden = document.getElementById("txt_filtro_tareas_orden");
+    if (txtFiltroOrden) {
+        txtFiltroOrden.addEventListener("input", renderizarTablaTareasAgrupadas);
+    }
+
+    const selFiltroEstadoOrden = document.getElementById("sel_filtro_estado_orden");
+    if (selFiltroEstadoOrden) {
+        selFiltroEstadoOrden.addEventListener("change", renderizarTablaTareasAgrupadas);
+    }
+
     configurarBuscadoresManuales();
     configurarFormularios();
 });
+
+function configurarNavegacionTabs() {
+    const botones = document.querySelectorAll("#tabsTiemposTaller [data-bs-toggle='tab']");
+    botones.forEach(btn => {
+        btn.addEventListener("click", function () {
+            botones.forEach(b => {
+                b.classList.remove("active", "text-dark");
+                b.classList.add("text-primary");
+            });
+            this.classList.add("active", "text-dark");
+            this.classList.remove("text-primary");
+
+            const targetSel = this.getAttribute("data-bs-target");
+            document.querySelectorAll("#pane-tareas-piso, #pane-cola-trabajo").forEach(p => {
+                p.classList.remove("show", "active");
+            });
+            const pane = document.querySelector(targetSel);
+            if (pane) {
+                pane.classList.add("show", "active");
+            }
+            if (targetSel === "#pane-cola-trabajo") {
+                cargarColaTrabajo();
+            }
+        });
+    });
+
+    if (window.location.hash === "#cola") {
+        const btnCola = document.getElementById("btn-tab-cola");
+        if (btnCola) btnCola.click();
+    }
+}
+
+function refrescarTableros() {
+    listar();
+    cargarColaTrabajo();
+}
 
 function configurarBuscadoresManuales() {
     const txtOrden = document.getElementById("txt_buscar_orden");
@@ -137,14 +188,19 @@ function configurarBuscadoresManuales() {
             const busca = (filtroTexto || "").toLowerCase().trim();
             listaMecanico.innerHTML = "";
 
+            const puestosPermitidos = new Set(["mecanico", "tec. mecanica"]);
             const filtrados = cacheMecanicos.filter(m => {
+                const puestoNorm = String(m.puesto || "").toLowerCase().trim();
+                if (puestoNorm && !puestosPermitidos.has(puestoNorm)) {
+                    return false;
+                }
                 if (!busca) return true;
                 const espNombres = (m.especialidades || []).map(e => e.nombre.toLowerCase()).join(" ");
-                return m.nombre_completo.toLowerCase().includes(busca) || espNombres.includes(busca);
+                return m.nombre_completo.toLowerCase().includes(busca) || espNombres.includes(busca) || puestoNorm.includes(busca);
             });
 
             if (filtrados.length === 0) {
-                listaMecanico.innerHTML = `<li class="list-group-item text-muted small py-2">No se encontraron mecánicos...</li>`;
+                listaMecanico.innerHTML = `<li class="list-group-item text-muted small py-2">No se encontraron mecánicos de piso disponibles...</li>`;
                 listaMecanico.classList.remove("d-none");
                 return;
             }
@@ -165,12 +221,19 @@ function configurarBuscadoresManuales() {
                         : `<span class="badge bg-success-subtle text-success border border-success-subtle ms-2"><i class="fas fa-check me-1"></i>Cumple especialidad</span>`;
                 }
 
+                const puestoBadge = m.puesto
+                    ? `<span class="badge bg-light text-dark border ms-1" style="font-size:0.68rem;">${escaparHtml(m.puesto)}</span>`
+                    : "";
+
                 const li = document.createElement("li");
                 li.className = `list-group-item list-group-item-action py-2 ${incumple ? "list-group-item-warning" : ""}`;
                 li.style.cursor = "pointer";
                 li.innerHTML = `
                     <div class="d-flex justify-content-between align-items-center flex-wrap">
-                        <span class="fw-semibold text-dark">${escaparHtml(m.nombre_completo)}</span>
+                        <div>
+                            <span class="fw-semibold text-dark">${escaparHtml(m.nombre_completo)}</span>
+                            ${puestoBadge}
+                        </div>
                         ${estadoEspHtml}
                     </div>
                     <small class="text-muted d-block"><i class="fas fa-certificate me-1"></i>${escaparHtml(textoEsp)}</small>`;
@@ -263,7 +326,7 @@ function configurarFormularios() {
                 return;
             }
             if (mecanicosSeleccionados.length === 0) {
-                Swal.fire({ title: "Atención", text: "Asigne al menos un mecánico.", icon: "warning", target: modalAsigEl });
+                Swal.fire({ title: "Atención", text: "Asigne al menos un mecánico de piso.", icon: "warning", target: modalAsigEl });
                 return;
             }
 
@@ -308,7 +371,7 @@ function configurarFormularios() {
                 .then(data => {
                     if (data.success) {
                         cerrarModalAsignacion();
-                        listar();
+                        refrescarTableros();
                         cargarDependencias();
                         Swal.fire("Éxito", data.message, "success");
                     } else {
@@ -363,7 +426,7 @@ function configurarFormularios() {
             }
 
             const fd = new FormData();
-            fd.append("id_asignacion", document.getElementById("id_asignacion_pausa").value);
+            fd.append("id_tarea", document.getElementById("id_tarea_pausa").value);
             fd.append("tipo_pausa", tipo);
             fd.append("motivo_pausa", motivo);
             if (tipo === "Prolongada" && causa === "repuesto" && idArt) {
@@ -375,7 +438,7 @@ function configurarFormularios() {
                 .then(data => {
                     if (data.success) {
                         cerrarModalUI("modalPausa");
-                        listar();
+                        refrescarTableros();
                         cargarDependencias();
                         Swal.fire("Pausa Registrada", data.message, "success");
                     } else {
@@ -400,7 +463,7 @@ function configurarFormularios() {
                 .then(data => {
                     if (data.success) {
                         cerrarModalTiempos();
-                        listar();
+                        refrescarTableros();
                         cargarDependencias();
                         const tieneUrgentes = Array.isArray(data.reanudaciones_urgentes) && data.reanudaciones_urgentes.length > 0;
                         Swal.fire({
@@ -416,70 +479,447 @@ function configurarFormularios() {
     }
 }
 
+function renderizarMecanicosConRoles(a) {
+    if (!a.mecanicos_detalle) {
+        if (a.mecanicos_nombres) {
+            return `<span class="fw-semibold text-dark">${escaparHtml(a.mecanicos_nombres)}</span>`;
+        }
+        return `<span class="text-muted fst-italic">En espera de técnico</span>`;
+    }
+
+    const entradas = String(a.mecanicos_detalle)
+        .split(";;")
+        .map(raw => {
+            const partes = raw.split("|");
+            return {
+                id: partes[0] || "",
+                nombre: (partes[1] || "").trim(),
+                rol: partes[2] || "Principal",
+                participacion: partes[3] || "Asignado"
+            };
+        })
+        .filter(item => item.nombre !== "");
+
+    if (entradas.length === 0) {
+        return `<span class="text-muted fst-italic">En espera de técnico</span>`;
+    }
+
+    const mostrarRoles = entradas.length > 1;
+    return entradas.map(m => {
+        if (!mostrarRoles) {
+            return `<span class="fw-semibold text-dark">${escaparHtml(m.nombre)}</span>`;
+        }
+        const rolCls = m.rol === "Principal"
+            ? "bg-primary-subtle text-primary border border-primary-subtle"
+            : "bg-secondary-subtle text-secondary border border-secondary-subtle";
+        return `
+            <div class="mb-1">
+                <span class="fw-semibold text-dark">${escaparHtml(m.nombre)}</span>
+                <span class="badge ${rolCls} ms-1" style="font-size:0.68rem;">${escaparHtml(m.rol)}</span>
+            </div>`;
+    }).join("");
+}
+
+function formatearDuracionHorasMin(minutos) {
+    const m = Math.max(0, parseInt(minutos || 0, 10));
+    if (m < 60) {
+        return `${m} min`;
+    }
+    const horas = Math.floor(m / 60);
+    const mins = m % 60;
+    return mins > 0
+        ? `${horas}h ${mins}m (${m} min)`
+        : `${horas}h (${m} min)`;
+}
+
+function construirGruposOrdenes(listaTareas, ordenesBackend) {
+    if (Array.isArray(ordenesBackend) && ordenesBackend.length > 0) {
+        return ordenesBackend.map(o => ({
+            ...o,
+            id_orden: parseInt(o.id_orden, 10),
+            tareas: Array.isArray(o.tareas) ? o.tareas : []
+        }));
+    }
+
+    const mapa = new Map();
+    listaTareas.forEach(t => {
+        const idOrd = parseInt(t.id_orden, 10);
+        if (!mapa.has(idOrd)) {
+            mapa.set(idOrd, {
+                id_orden: idOrd,
+                cliente: t.cliente || "",
+                vehiculo: t.vehiculo || "",
+                placa: t.placa || "",
+                orden_desc: t.orden_desc || "",
+                tiempo_estimado_total_min: parseInt(t.tiempo_estimado_total_min ?? 0, 10),
+                tiempo_real_total_min: parseInt(t.tiempo_real_total_min ?? 0, 10),
+                tiempo_real_efectivo_total_min: parseInt(t.tiempo_real_efectivo_total_min ?? t.tiempo_real_total_min ?? 0, 10),
+                tareas_totales: parseInt(t.tareas_totales ?? 0, 10),
+                tareas_completadas: parseInt(t.tareas_completadas ?? 0, 10),
+                orden_completada: Boolean(t.orden_completada),
+                fecha_fin_estimada_orden: t.fecha_fin_estimada_orden || null,
+                fecha_fin_estimada_orden_fmt: t.fecha_fin_estimada_orden_fmt || "",
+                fecha_fin_estimada_orden_larga_fmt: t.fecha_fin_estimada_orden_larga_fmt || "",
+                es_fin_orden_proyectado: Boolean(t.es_fin_orden_proyectado),
+                tareas: []
+            });
+        }
+        mapa.get(idOrd).tareas.push(t);
+    });
+
+    const grupos = Array.from(mapa.values());
+    grupos.forEach(g => {
+        g.tareas.sort((a, b) => parseInt(a.id_tarea, 10) - parseInt(b.id_tarea, 10));
+        if (!g.tareas_totales) {
+            g.tareas_totales = g.tareas.length;
+            g.tareas_completadas = g.tareas.filter(x => x.estado_tarea === "Completado").length;
+            g.tiempo_estimado_total_min = g.tareas.reduce((acc, x) => acc + parseInt(x.tiempo_estimado_min || 0, 10), 0);
+            g.tiempo_real_total_min = g.tareas.reduce((acc, x) => acc + parseInt(x.tiempo_real_min || 0, 10), 0);
+            g.tiempo_real_efectivo_total_min = g.tareas.reduce((acc, x) => acc + parseInt(x.tiempo_real_efectivo_actual ?? x.tiempo_real_min ?? 0, 10), 0);
+            g.orden_completada = g.tareas_totales > 0 && g.tareas_completadas >= g.tareas_totales;
+        }
+    });
+
+    grupos.sort((a, b) => {
+        const ga = a.orden_completada ? 1 : 0;
+        const gb = b.orden_completada ? 1 : 0;
+        if (ga !== gb) return ga - gb;
+        return b.id_orden - a.id_orden;
+    });
+
+    return grupos;
+}
+
+function alternarColapsoOrden(idOrden) {
+    const key = String(idOrden);
+    ordenesColapsadas[key] = !ordenesColapsadas[key];
+    renderizarTablaTareasAgrupadas();
+}
+
+function cambiarColapsoTodasOrdenes(colapsar) {
+    cacheOrdenesOperativas.forEach(ord => {
+        ordenesColapsadas[String(ord.id_orden)] = Boolean(colapsar);
+    });
+    renderizarTablaTareasAgrupadas();
+}
+
 function listar() {
     fetch(`${API_TIEMPOS}?action=listar`)
         .then(res => res.json())
         .then(data => {
-            const tbody = document.getElementById("cuerpoTablaAsignaciones");
+            const lista = data.success && Array.isArray(data.data) ? data.data : [];
+            const ordenes = data.success && Array.isArray(data.ordenes) ? data.ordenes : [];
+
+            cacheTareasOperativas = lista;
+            cacheOrdenesOperativas = construirGruposOrdenes(lista, ordenes);
+
+            const hayActivas = cacheOrdenesOperativas.some(o => !o.orden_completada);
+            cacheOrdenesOperativas.forEach(ord => {
+                const key = String(ord.id_orden);
+                if (ordenesColapsadas[key] === undefined) {
+                    ordenesColapsadas[key] = ord.orden_completada && hayActivas;
+                }
+            });
+
+            const badgeTotal = document.getElementById("badge_total_tareas");
+            if (badgeTotal) {
+                badgeTotal.textContent = String(lista.length);
+            }
+
+            renderizarTablaTareasAgrupadas();
+        });
+}
+
+function renderizarTablaTareasAgrupadas() {
+    const tbody = document.getElementById("cuerpoTablaAsignaciones");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (cacheOrdenesOperativas.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-muted">No hay tareas registradas en esta sucursal.</td></tr>`;
+        return;
+    }
+
+    const txtInput = document.getElementById("txt_filtro_tareas_orden");
+    const selEstado = document.getElementById("sel_filtro_estado_orden");
+    const termino = txtInput ? txtInput.value.toLowerCase().trim() : "";
+    const filtroEstado = selEstado ? selEstado.value : "todas";
+    const hayFiltroActivo = termino !== "" || filtroEstado !== "todas";
+
+    const gruposFiltrados = [];
+    cacheOrdenesOperativas.forEach(ord => {
+        if (filtroEstado === "ordenes_activas" && ord.orden_completada) {
+            return;
+        }
+        if (filtroEstado === "ordenes_completadas" && !ord.orden_completada) {
+            return;
+        }
+
+        const textoCabecera = `ord-${ord.id_orden} ${ord.id_orden} ${ord.cliente || ""} ${ord.vehiculo || ""} ${ord.placa || ""} ${ord.orden_desc || ""}`.toLowerCase();
+        const coincideCabecera = !termino || textoCabecera.includes(termino);
+
+        const tareasVisibles = (ord.tareas || []).filter(t => {
+            if (
+                filtroEstado !== "todas" &&
+                filtroEstado !== "ordenes_activas" &&
+                filtroEstado !== "ordenes_completadas" &&
+                t.estado_tarea !== filtroEstado
+            ) {
+                return false;
+            }
+
+            if (!termino || coincideCabecera) {
+                return true;
+            }
+
+            const textoTarea = `#${t.id_tarea} ${t.servicio || ""} ${t.bahia_nombre || ""} ${t.mecanicos_nombres || ""} ${t.estado_tarea || ""} ${t.prioridad || ""}`.toLowerCase();
+            return textoTarea.includes(termino);
+        });
+
+        if (tareasVisibles.length > 0) {
+            gruposFiltrados.push({
+                orden: ord,
+                tareas: tareasVisibles
+            });
+        }
+    });
+
+    if (gruposFiltrados.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-muted">Ninguna orden o tarea coincide con el filtro aplicado.</td></tr>`;
+        return;
+    }
+
+    gruposFiltrados.forEach(({ orden, tareas }) => {
+        const keyOrd = String(orden.id_orden);
+        const estaColapsada = hayFiltroActivo ? false : Boolean(ordenesColapsadas[keyOrd]);
+        const iconoChevron = estaColapsada ? "fa-chevron-right" : "fa-chevron-down";
+
+        const placaBadge = orden.placa
+            ? ` <span class="badge bg-dark font-monospace ms-1">[${escaparHtml(orden.placa)}]</span>`
+            : "";
+        const vehiculoTexto = orden.vehiculo ? escaparHtml(orden.vehiculo) : "Vehículo no especificado";
+        const clienteTexto = orden.cliente ? escaparHtml(orden.cliente) : "Cliente no especificado";
+
+        const totalT = parseInt(orden.tareas_totales || tareas.length, 10);
+        const compT = parseInt(orden.tareas_completadas || 0, 10);
+        const clsAvance = orden.orden_completada
+            ? "bg-success"
+            : (compT > 0 ? "bg-primary" : "bg-secondary");
+
+        const estTotalFmt = formatearDuracionHorasMin(orden.tiempo_estimado_total_min);
+        const realTotalMin = parseInt(orden.tiempo_real_efectivo_total_min ?? orden.tiempo_real_total_min ?? 0, 10);
+        const realTotalFmt = formatearDuracionHorasMin(realTotalMin);
+        const clsRealOrden = orden.tiempo_estimado_total_min > 0 && realTotalMin > orden.tiempo_estimado_total_min
+            ? "text-danger fw-bold"
+            : "text-success fw-bold";
+
+        const finOrdEtiqueta = orden.fecha_fin_estimada_orden_fmt
+            ? `${escaparHtml(orden.fecha_fin_estimada_orden_fmt)}${orden.es_fin_orden_proyectado ? " (Proy.)" : ""}`
+            : "Pendiente";
+        const finOrdTooltip = orden.fecha_fin_estimada_orden_larga_fmt
+            ? `Horario laborable (08:00–18:00 Lun–Sáb): ${orden.fecha_fin_estimada_orden_larga_fmt}`
+            : "Calculado sobre jornada laborable";
+
+        const trHeader = document.createElement("tr");
+        trHeader.className = `fila-cabecera-orden ${orden.orden_completada ? "orden-completada" : ""}`;
+        trHeader.innerHTML = `
+            <td colspan="8" class="py-2 px-3">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <div class="d-flex flex-wrap align-items-center gap-2">
+                        <button type="button" class="btn btn-sm btn-white bg-white border py-0 px-2 shadow-sm" onclick="alternarColapsoOrden(${orden.id_orden})" title="${estaColapsada ? "Expandir tareas de la orden" : "Contraer tareas de la orden"}">
+                            <i class="fas ${iconoChevron} text-secondary"></i>
+                        </button>
+                        <span class="badge ${orden.orden_completada ? "bg-success" : "bg-primary"} fs-6 px-2 py-1">ORD-${orden.id_orden}</span>
+                        <span class="fw-bold text-dark"><i class="fas fa-user text-secondary me-1"></i>${clienteTexto}</span>
+                        <span class="text-muted">|</span>
+                        <span class="fw-semibold text-dark"><i class="fas fa-car text-primary me-1"></i>${vehiculoTexto}${placaBadge}</span>
+                        <span class="badge ${clsAvance} ms-1">${compT}/${totalT} completadas</span>
+                    </div>
+                    <div class="d-flex flex-wrap align-items-center gap-3 small">
+                        <div class="bg-white border rounded px-2 py-1 shadow-sm">
+                            <span class="text-muted">Est. Total:</span>
+                            <strong class="text-dark ms-1">${escaparHtml(estTotalFmt)}</strong>
+                        </div>
+                        <div class="bg-white border rounded px-2 py-1 shadow-sm">
+                            <span class="text-muted">Real Total:</span>
+                            <span class="${clsRealOrden} ms-1">${escaparHtml(realTotalFmt)}</span>
+                        </div>
+                        <div class="bg-white border rounded px-2 py-1 shadow-sm" data-bs-toggle="tooltip" title="${escaparHtml(finOrdTooltip)}">
+                            <i class="far fa-calendar-check text-primary me-1"></i>
+                            <span class="text-muted">Fin Est. Orden:</span>
+                            <strong class="text-primary ms-1">${finOrdEtiqueta}</strong>
+                        </div>
+                    </div>
+                </div>
+            </td>
+        `;
+        tbody.appendChild(trHeader);
+
+        if (estaColapsada) {
+            return;
+        }
+
+        tareas.forEach(a => {
+            const badgeEstado = renderizarBadgeEstado(a);
+            const botones = renderizarBotonesControl(a);
+            const mecanicosHtml = renderizarMecanicosConRoles(a);
+            const modoBadge = a.modo_asignacion === "Automatica"
+                ? `<span class="badge bg-success-subtle text-success border border-success-subtle ms-1" style="font-size:0.68rem;">Auto${a.puntaje_calculado ? ` (${parseFloat(a.puntaje_calculado).toFixed(1)})` : ""}</span>`
+                : `<span class="badge bg-light text-secondary border ms-1" style="font-size:0.68rem;">Manual</span>`;
+            const anulacionBadge = a.modo_asignacion === "Manual" && a.motivo_anulacion
+                ? `<span class="badge bg-warning text-dark border border-danger ms-1" style="font-size:0.68rem;cursor:help;" data-bs-toggle="tooltip" data-bs-placement="top" title="Excepción Jefe de Taller: ${escaparHtml(a.motivo_anulacion)}"><i class="fas fa-shield-alt text-danger me-1"></i>Anulación Esp.</span>`
+                : "";
+            const prioBadge = a.prioridad === "Urgente"
+                ? `<span class="badge bg-danger ms-1" style="font-size:0.68rem;">Urgente</span>`
+                : (a.prioridad === "Alta" ? `<span class="badge bg-warning text-dark ms-1" style="font-size:0.68rem;">Alta</span>` : "");
+            const tempBadge = Number(a.es_temporal_pausa) === 1
+                ? `<div class="small text-primary fw-bold" style="font-size:0.72rem;"><i class="fas fa-bolt me-1"></i>Temporal en pausa prol.</div>`
+                : "";
+
+            const minEst = parseInt(a.tiempo_estimado_min || 0, 10);
+            const minRealGuardado = parseInt(a.tiempo_real_min || 0, 10);
+            const minRealEfectivo = parseInt(a.tiempo_real_efectivo_actual ?? minRealGuardado, 10);
+            const finEstTexto = a.fecha_fin_estimada_fmt
+                ? `<div class="small text-primary fw-semibold" title="Jornada laborable 08:00–18:00 (Lun–Sáb): ${escaparHtml(a.fecha_fin_estimada_larga_fmt || a.fecha_fin_estimada_fmt)}"><i class="far fa-calendar-check me-1"></i>Fin Est.: ${escaparHtml(a.fecha_fin_estimada_fmt)}</div>`
+                : `<div class="small text-muted">Fin Est.: Pendiente</div>`;
+
+            const inicioTramo = a.hora_inicio_tramo_fmt || a.hora_inicio_fmt || "--:--";
+            const finTramo = a.estado_tarea === "Completado"
+                ? (a.hora_fin_fmt || a.hora_fin_tramo_fmt || "--:--")
+                : (a.hora_fin_tramo_fmt || (a.estado_tarea === "En Curso" ? '<span class="text-info fw-semibold">Activo</span>' : "--:--"));
+
+            const excedido = minEst > 0 && minRealEfectivo > minEst;
+            const realCls = excedido
+                ? "bg-danger-subtle text-danger border border-danger-subtle"
+                : "bg-success-subtle text-success border border-success-subtle";
+            const etiquetaVivo = a.estado_tarea === "En Curso" && minRealEfectivo !== minRealGuardado
+                ? `<div class="text-muted" style="font-size:0.68rem;">Cerrado: ${minRealGuardado} min</div>`
+                : "";
+
+            const tr = document.createElement("tr");
+            const clasesFila = ["fila-tarea-orden"];
+            if (orden.orden_completada) {
+                clasesFila.push("tarea-orden-completada");
+            }
+            if (a.estado_tarea === "Listo_Reanudar") {
+                clasesFila.push("table-danger");
+            }
+            tr.className = clasesFila.join(" ");
+            tr.innerHTML = `
+                <td class="ps-4">
+                    <div class="fw-bold text-dark">Tarea #${a.id_tarea}${prioBadge}</div>
+                    <small class="text-muted">ORD-${a.id_orden}</small>
+                    ${tempBadge}
+                </td>
+                <td>
+                    <div class="fw-semibold">${escaparHtml(a.servicio)}</div>
+                    <small class="text-muted"><i class="fas fa-warehouse me-1"></i>${escaparHtml(a.bahia_nombre || "Sin bahía reservada")}</small>
+                </td>
+                <td>
+                    <div>${mecanicosHtml}</div>
+                    <div class="mt-1">${modoBadge}${anulacionBadge}</div>
+                </td>
+                <td>${badgeEstado}</td>
+                <td>
+                    <div class="fw-bold text-dark">${minEst} min</div>
+                    ${finEstTexto}
+                </td>
+                <td class="small">
+                    <div><span class="text-muted">Ini:</span> <strong>${inicioTramo}</strong></div>
+                    <div><span class="text-muted">Fin:</span> <strong>${finTramo}</strong></div>
+                </td>
+                <td class="text-center">
+                    <span class="badge ${realCls} px-2 py-1">${minRealEfectivo} min</span>
+                    ${etiquetaVivo}
+                </td>
+                <td class="text-center text-nowrap">${botones}</td>
+            `;
+            tbody.appendChild(tr);
+        });
+    });
+
+    if (window.bootstrap && bootstrap.Tooltip) {
+        tbody.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => new bootstrap.Tooltip(el));
+    }
+}
+
+function cargarColaTrabajo() {
+    fetch(`${API_TIEMPOS}?action=listar_cola_trabajo`)
+        .then(res => res.json())
+        .then(data => {
+            const tbody = document.getElementById("cuerpoColaTrabajo");
+            const badge = document.getElementById("badge_total_cola_trabajo");
+            const lista = data.success && Array.isArray(data.data) ? data.data : [];
+
+            if (badge) {
+                badge.textContent = String(lista.length);
+            }
             if (!tbody) return;
             tbody.innerHTML = "";
 
-            if (!data.success || !data.data || data.data.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="7" class="text-center py-4 text-muted">No hay asignaciones registradas en esta sucursal.</td></tr>`;
+            if (lista.length === 0) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="7" class="text-center py-5 text-muted">
+                            <i class="fas fa-check-circle text-success fs-4 d-block mb-2"></i>
+                            No existen tareas esperando en <code>cola_trabajo</code> en este momento.
+                        </td>
+                    </tr>`;
                 return;
             }
 
-            data.data.forEach(a => {
-                const badgeEstado = renderizarBadgeEstado(a);
-                const botones = renderizarBotonesControl(a);
-                const modoBadge = a.modo_asignacion === "Automatica"
-                    ? `<span class="badge bg-success-subtle text-success border border-success-subtle ms-1" style="font-size:0.68rem;">Auto${a.puntaje_calculado ? ` (${parseFloat(a.puntaje_calculado).toFixed(1)})` : ""}</span>`
-                    : `<span class="badge bg-light text-secondary border ms-1" style="font-size:0.68rem;">Manual</span>`;
-                const anulacionBadge = a.modo_asignacion === "Manual" && a.motivo_anulacion
-                    ? `<span class="badge bg-warning text-dark border border-danger ms-1" style="font-size:0.68rem;cursor:help;" data-bs-toggle="tooltip" data-bs-placement="top" title="Excepción Jefe de Taller: ${escaparHtml(a.motivo_anulacion)}"><i class="fas fa-shield-alt text-danger me-1"></i>Anulación Esp.</span>`
-                    : "";
-                const prioBadge = a.prioridad === "Urgente"
-                    ? `<span class="badge bg-danger ms-1" style="font-size:0.68rem;">Urgente</span>`
-                    : (a.prioridad === "Alta" ? `<span class="badge bg-warning text-dark ms-1" style="font-size:0.68rem;">Alta</span>` : "");
-                const tempBadge = Number(a.es_temporal_pausa) === 1
-                    ? `<div class="small text-primary fw-bold" style="font-size:0.72rem;"><i class="fas fa-bolt me-1"></i>Temporal en pausa prol.</div>`
-                    : "";
+            lista.forEach(c => {
+                const prioCls = c.prioridad === "Urgente"
+                    ? "bg-danger"
+                    : (c.prioridad === "Alta"
+                        ? "bg-warning text-dark"
+                        : (c.prioridad === "Baja" ? "bg-secondary" : "bg-primary"));
 
+                const esperaTxt = formatearMinutosEspera(c.minutos_espera);
                 const tr = document.createElement("tr");
-                if (a.estado_asignacion === "Listo_Reanudar") {
-                    tr.className = "table-danger";
-                }
                 tr.innerHTML = `
-                    <td class="ps-3">
-                        <div class="fw-bold text-dark">ORD-${a.id_orden}${prioBadge}</div>
-                        ${tempBadge}
+                    <td class="ps-3 fw-bold text-dark">#${c.posicion}</td>
+                    <td>
+                        <div class="fw-bold text-primary">ORD-${c.id_orden}</div>
+                        <div class="small text-dark">${escaparHtml(c.vehiculo)}</div>
+                        <small class="text-muted">${escaparHtml(c.cliente)}</small>
                     </td>
                     <td>
-                        <div class="fw-semibold">${a.servicio}</div>
-                        <small class="text-muted">${a.bahia_nombre || "Sin bahía reservada"}</small>
+                        <div class="fw-semibold text-dark">${escaparHtml(c.servicio)}</div>
+                        <small class="text-muted">Est.: ${c.tiempo_estimado_min} min</small>
+                    </td>
+                    <td class="text-center">
+                        <span class="badge ${prioCls}">${escaparHtml(c.prioridad)}</span>
                     </td>
                     <td>
-                        <div>${a.mecanicos_nombres || '<span class="text-muted fst-italic">En espera de técnico</span>'} ${modoBadge}${anulacionBadge}</div>
+                        <span class="badge bg-warning-subtle text-dark border border-warning">${escaparHtml(c.motivo_espera)}</span>
                     </td>
-                    <td>${badgeEstado}</td>
-                    <td>${a.hora_inicio_fmt || "--:--"}</td>
-                    <td>${a.hora_fin_fmt || "--:--"}</td>
-                    <td class="text-center text-nowrap">${botones}</td>
+                    <td>
+                        <div class="small text-dark">${escaparHtml(c.fecha_ingreso_fmt)}</div>
+                        <span class="badge bg-light text-danger border"><i class="far fa-clock me-1"></i>En espera: ${esperaTxt}</span>
+                    </td>
+                    <td class="text-center text-nowrap">
+                        <button class="btn btn-sm btn-success me-1 shadow-sm" onclick="abrirModalAsignacionAuto(${c.id_orden}, ${c.id_tipo_servicio}, ${c.id_tarea})" title="Evaluar Ranking y Despachar">
+                            <i class="fas fa-robot me-1"></i>Evaluar
+                        </button>
+                        <button class="btn btn-sm btn-warning text-dark shadow-sm" onclick="editarAsignacion(${c.id_tarea})" title="Asignar Manualmente">
+                            <i class="fas fa-user-edit"></i>
+                        </button>
+                    </td>
                 `;
                 tbody.appendChild(tr);
             });
-
-            if (window.bootstrap && bootstrap.Tooltip) {
-                tbody.querySelectorAll('[data-bs-toggle="tooltip"]').forEach(el => new bootstrap.Tooltip(el));
-            }
         });
 }
 
 function renderizarBadgeEstado(a) {
     let html = "";
-    switch (a.estado_asignacion) {
+    switch (a.estado_tarea) {
         case "En Cola":
             html = `<span class="badge bg-dark"><i class="fas fa-hourglass-half me-1"></i>En Cola</span>`;
+            if (a.motivo_espera_cola) {
+                html += `<div class="small text-muted" style="font-size:0.7rem;">${escaparHtml(a.motivo_espera_cola)}</div>`;
+            }
             break;
         case "Pendiente": {
             html = `<span class="badge bg-secondary"><i class="fas fa-clock me-1"></i>Pendiente</span>`;
@@ -521,73 +961,73 @@ function renderizarBadgeEstado(a) {
             html = `<span class="badge bg-success"><i class="fas fa-check me-1"></i>Completado</span>`;
             break;
         default:
-            html = `<span class="badge bg-light text-dark border">${a.estado_asignacion}</span>`;
+            html = `<span class="badge bg-light text-dark border">${escaparHtml(a.estado_tarea)}</span>`;
     }
     return html;
 }
 
 function renderizarBotonesControl(a) {
-    switch (a.estado_asignacion) {
+    switch (a.estado_tarea) {
         case "En Cola":
             return `
-                <button class="btn btn-sm btn-success me-1 shadow-sm" onclick="abrirModalAsignacionAuto(${a.id_orden}, ${a.id_tipo_servicio}, ${a.id_asignacion})" title="Evaluar Ranking y Asignar">
+                <button class="btn btn-sm btn-success me-1 shadow-sm" onclick="abrirModalAsignacionAuto(${a.id_orden}, ${a.id_tipo_servicio}, ${a.id_tarea})" title="Evaluar Ranking y Asignar">
                     <i class="fas fa-robot"></i>
                 </button>
-                <button class="btn btn-sm btn-warning text-dark me-1 shadow-sm" onclick="editarAsignacion(${a.id_asignacion})" title="Asignar Manualmente">
+                <button class="btn btn-sm btn-warning text-dark me-1 shadow-sm" onclick="editarAsignacion(${a.id_tarea})" title="Asignar Manualmente">
                     <i class="fas fa-user-edit"></i>
                 </button>
-                <button class="btn btn-sm btn-outline-danger shadow-sm" onclick="eliminarAsignacion(${a.id_asignacion})" title="Cancelar">
+                <button class="btn btn-sm btn-outline-danger shadow-sm" onclick="eliminarAsignacion(${a.id_tarea})" title="Cancelar">
                     <i class="fas fa-trash-alt"></i>
                 </button>`;
 
         case "Pendiente":
             return `
-                <button class="btn btn-sm btn-success me-1 shadow-sm" onclick="iniciarTrabajo(${a.id_asignacion})" title="Confirmar e Iniciar Cronómetro">
+                <button class="btn btn-sm btn-success me-1 shadow-sm" onclick="iniciarTrabajo(${a.id_tarea})" title="Confirmar e Iniciar Cronómetro">
                     <i class="fas fa-check me-1"></i>Confirmar
                 </button>
-                <button class="btn btn-sm btn-outline-danger me-1 shadow-sm" onclick="rechazarAsignacion(${a.id_asignacion})" title="Rechazar y Reasignar al Siguiente">
+                <button class="btn btn-sm btn-outline-danger me-1 shadow-sm" onclick="rechazarAsignacion(${a.id_tarea})" title="Rechazar y Reasignar al Siguiente">
                     <i class="fas fa-user-slash"></i>
                 </button>
-                <button class="btn btn-sm btn-warning text-dark me-1 shadow-sm" onclick="editarAsignacion(${a.id_asignacion})" title="Editar Asignación">
+                <button class="btn btn-sm btn-warning text-dark me-1 shadow-sm" onclick="editarAsignacion(${a.id_tarea})" title="Editar Asignación">
                     <i class="fas fa-edit"></i>
                 </button>
-                <button class="btn btn-sm btn-danger shadow-sm" onclick="eliminarAsignacion(${a.id_asignacion})" title="Cancelar Asignación">
+                <button class="btn btn-sm btn-danger shadow-sm" onclick="eliminarAsignacion(${a.id_tarea})" title="Cancelar Asignación">
                     <i class="fas fa-trash-alt"></i>
                 </button>`;
 
         case "En Curso":
             return `
-                <button class="btn btn-sm btn-warning text-dark me-1 shadow-sm" onclick="abrirModalPausa(${a.id_asignacion})" title="Pausar Trabajo">
+                <button class="btn btn-sm btn-warning text-dark me-1 shadow-sm" onclick="abrirModalPausa(${a.id_tarea})" title="Pausar Trabajo">
                     <i class="fas fa-pause me-1"></i>Pausar
                 </button>
-                <button class="btn btn-sm btn-danger shadow-sm" onclick="abrirModalTiempos(${a.id_asignacion}, '${a.hora_inicio_fmt || "--:--"}')" title="Finalizar Trabajo">
+                <button class="btn btn-sm btn-danger shadow-sm" onclick="abrirModalTiempos(${a.id_tarea}, '${a.hora_inicio_tramo_fmt || a.hora_inicio_fmt || "--:--"}')" title="Finalizar Trabajo">
                     <i class="fas fa-stop me-1"></i>Finalizar
                 </button>`;
 
         case "Pausado_Corta":
             return `
-                <button class="btn btn-sm btn-success fw-bold shadow-sm" onclick="reanudarTrabajo(${a.id_asignacion})" title="Reanudar Trabajo">
+                <button class="btn btn-sm btn-success fw-bold shadow-sm" onclick="reanudarTrabajo(${a.id_tarea})" title="Reanudar Trabajo">
                     <i class="fas fa-play me-1"></i>Reanudar
                 </button>`;
 
         case "Pausado_Prolongada":
             if (!a.id_articulo_espera) {
                 return `
-                    <button class="btn btn-sm btn-primary me-1 shadow-sm" onclick="marcarListoReanudar(${a.id_asignacion})" title="Marcar Servicio Externo como Listo">
+                    <button class="btn btn-sm btn-primary me-1 shadow-sm" onclick="marcarListoReanudar(${a.id_tarea})" title="Marcar Servicio Externo como Listo">
                         <i class="fas fa-check-double me-1"></i>Marcar Lista
                     </button>
-                    <button class="btn btn-sm btn-success shadow-sm" onclick="reanudarTrabajo(${a.id_asignacion})" title="Reanudar Directamente">
+                    <button class="btn btn-sm btn-success shadow-sm" onclick="reanudarTrabajo(${a.id_tarea})" title="Reanudar Directamente">
                         <i class="fas fa-play"></i>
                     </button>`;
             }
             return `
-                <button class="btn btn-sm btn-outline-primary shadow-sm" onclick="marcarListoReanudar(${a.id_asignacion})" title="Promover manualmente a Listo_Reanudar">
+                <button class="btn btn-sm btn-outline-primary shadow-sm" onclick="marcarListoReanudar(${a.id_tarea})" title="Promover manualmente a Listo_Reanudar">
                     <i class="fas fa-check-double me-1"></i>Marcar Lista
                 </button>`;
 
         case "Listo_Reanudar":
             return `
-                <button class="btn btn-sm btn-danger fw-bold shadow-sm" onclick="reanudarTrabajo(${a.id_asignacion})" title="Reanudar Orden Prioritaria">
+                <button class="btn btn-sm btn-danger fw-bold shadow-sm" onclick="reanudarTrabajo(${a.id_tarea})" title="Reanudar Orden Prioritaria">
                     <i class="fas fa-play-circle me-1"></i>Reanudar
                 </button>`;
 
@@ -632,7 +1072,7 @@ function cargarDependencias() {
         });
 }
 
-function abrirModalAsignacionAuto(idOrdenPre = 0, idTipoServicioPre = 0, idAsigColaPre = 0) {
+function abrirModalAsignacionAuto(idOrdenPre = 0, idTipoServicioPre = 0, idTareaColaPre = 0) {
     const sel = document.getElementById("sel_servicio_pendiente_auto");
     sel.innerHTML = '<option value="">Cargando servicios pendientes...</option>';
     document.getElementById("panel_evaluacion_auto").classList.add("d-none");
@@ -648,7 +1088,7 @@ function abrirModalAsignacionAuto(idOrdenPre = 0, idTipoServicioPre = 0, idAsigC
             if (serviciosPendientesAuto.length === 0) {
                 sel.innerHTML = '<option value="">No hay servicios pendientes o en cola actualmente</option>';
                 if (idOrdenPre > 0 && idTipoServicioPre > 0) {
-                    previsualizarRankingAuto(idOrdenPre, idTipoServicioPre, idAsigColaPre);
+                    previsualizarRankingAuto(idOrdenPre, idTipoServicioPre, idTareaColaPre);
                 }
                 return;
             }
@@ -657,8 +1097,8 @@ function abrirModalAsignacionAuto(idOrdenPre = 0, idTipoServicioPre = 0, idAsigC
             let valorPreseleccionado = "";
 
             serviciosPendientesAuto.forEach(s => {
-                const val = `${s.id_orden}|${s.id_tipo_servicio}|${s.id_asignacion_cola || 0}`;
-                const etiquetaCola = s.id_asignacion_cola ? "[En Cola]" : "[Sin Asignar]";
+                const val = `${s.id_orden}|${s.id_tipo_servicio}|${s.id_tarea_cola || 0}`;
+                const etiquetaCola = s.id_tarea_cola ? `[En Cola${s.motivo_espera ? `: ${s.motivo_espera}` : ""}]` : "[Sin Asignar]";
                 html += `<option value="${val}">ORD-${s.id_orden} | ${s.vehiculo} — ${s.nombre_servicio} (${s.minutos_estimados} min) ${etiquetaCola}</option>`;
                 if (Number(s.id_orden) === Number(idOrdenPre) && Number(s.id_tipo_servicio) === Number(idTipoServicioPre)) {
                     valorPreseleccionado = val;
@@ -677,29 +1117,61 @@ function abrirModalAsignacionAuto(idOrdenPre = 0, idTipoServicioPre = 0, idAsigC
         });
 }
 
-function previsualizarRankingAuto(idOrden, idTipoServicio, idAsigCola = 0) {
-    seleccionAutoActual = { id_orden: idOrden, id_tipo_servicio: idTipoServicio, id_asignacion: idAsigCola };
+function actualizarTooltipsCabeceraRanking(regla) {
+    const definiciones = [
+        { id: "th_metrica_pe", nombre: "Especialidad Técnica", peso: regla.w_especialidad },
+        { id: "th_metrica_pq", nombre: "Calidad / Cero Retrabajos 90d", peso: regla.w_calidad },
+        { id: "th_metrica_pt", nombre: "Eficiencia en Tiempo Laborable 90d", peso: regla.w_eficiencia },
+        { id: "th_metrica_pb", nombre: "Equidad de Carga Diaria Hoy", peso: regla.w_equidad },
+        { id: "th_metrica_pr", nombre: "Experiencia en el Servicio Exacto 180d", peso: regla.w_exp_servicio },
+        { id: "th_metrica_pm", nombre: "Experiencia en Marca y Vehículo", peso: regla.w_marca_veh },
+        { id: "th_metrica_ps", nombre: "Satisfacción del Cliente CSAT 90d", peso: regla.w_csat },
+        { id: "th_metrica_pc", nombre: "Confiabilidad Operativa 90d", peso: regla.w_confiabilidad },
+        { id: "th_metrica_ph", nombre: "Ajuste a Jornada Laboral Proyectada", peso: regla.w_ajuste_jornada },
+        { id: "th_metrica_pa", nombre: "Constancia Laboral y Antigüedad", peso: regla.w_constancia }
+    ];
+
+    definiciones.forEach(def => {
+        const th = document.getElementById(def.id);
+        if (!th) return;
+        const pct = ((Number(def.peso) || 0) * 100).toFixed(0);
+        const titulo = `${def.nombre} (${pct}%)`;
+        th.setAttribute("title", titulo);
+        th.setAttribute("data-bs-original-title", titulo);
+        if (window.bootstrap && bootstrap.Tooltip) {
+            const inst = bootstrap.Tooltip.getInstance(th);
+            if (inst) inst.dispose();
+            new bootstrap.Tooltip(th);
+        }
+    });
+}
+
+function previsualizarRankingAuto(idOrden, idTipoServicio, idTareaCola = 0) {
+    seleccionAutoActual = { id_orden: idOrden, id_tipo_servicio: idTipoServicio, id_tarea: idTareaCola };
     const panel = document.getElementById("panel_evaluacion_auto");
     const tbody = document.getElementById("tbody_ranking_auto");
     const alerta = document.getElementById("alerta_bloqueo_auto");
     const btnConfirmar = document.getElementById("btnConfirmarAuto");
 
     panel.classList.remove("d-none");
-    tbody.innerHTML = `<tr><td colspan="10" class="text-center py-3 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Evaluando filtro duro y 6 métricas...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="15" class="text-center py-3 text-muted"><i class="fas fa-spinner fa-spin me-2"></i>Evaluando filtro duro y 10 métricas...</td></tr>`;
     btnConfirmar.disabled = true;
 
-    const url = `${API_TIEMPOS}?action=previsualizar_asignacion_auto&id_orden=${idOrden}&id_tipo_servicio=${idTipoServicio}&id_asignacion=${idAsigCola}`;
+    const url = `${API_TIEMPOS}?action=previsualizar_asignacion_auto&id_orden=${idOrden}&id_tipo_servicio=${idTipoServicio}&id_tarea=${idTareaCola}`;
     fetch(url)
         .then(res => res.json())
         .then(res => {
             if (!res.success) {
-                tbody.innerHTML = `<tr><td colspan="10" class="text-center text-danger py-3">${escaparHtml(res.message)}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="15" class="text-center text-danger py-3">${escaparHtml(res.message)}</td></tr>`;
                 return;
             }
 
             const d = res.data;
             const ctx = d.contexto;
             const regla = d.regla;
+            const config = d.configuracion || {};
+
+            actualizarTooltipsCabeceraRanking(regla);
 
             const selBahiaAuto = document.getElementById("sel_bahia_auto");
             let htmlBahia = '<option value="">Automática</option>';
@@ -710,20 +1182,25 @@ function previsualizarRankingAuto(idOrden, idTipoServicio, idAsigCola = 0) {
             selBahiaAuto.innerHTML = htmlBahia;
 
             document.getElementById("lbl_pesos_regla").textContent =
-                `Pesos: Pe ${(regla.w_especialidad * 100).toFixed(0)}% | Pq ${(regla.w_calidad * 100).toFixed(0)}% | Pt ${(regla.w_eficiencia * 100).toFixed(0)}% | Pb ${(regla.w_equidad * 100).toFixed(0)}% | Pm ${(regla.w_marca_veh * 100).toFixed(0)}% | Ps ${(regla.w_csat * 100).toFixed(0)}%`;
+                `Pe ${(regla.w_especialidad * 100).toFixed(0)}% | Pq ${(regla.w_calidad * 100).toFixed(0)}% | Pt ${(regla.w_eficiencia * 100).toFixed(0)}% | Pb ${(regla.w_equidad * 100).toFixed(0)}% | Pr ${(regla.w_exp_servicio * 100).toFixed(0)}% | Pm ${(regla.w_marca_veh * 100).toFixed(0)}% | Ps ${(regla.w_csat * 100).toFixed(0)}% | Pc ${(regla.w_confiabilidad * 100).toFixed(0)}% | Ph ${(regla.w_ajuste_jornada * 100).toFixed(0)}% | Pa ${(regla.w_constancia * 100).toFixed(0)}%`;
 
+            const proyFin = ctx.fecha_fin_estimada_proyectada_fmt || "Al iniciar";
             document.getElementById("resumen_contexto_auto").innerHTML = `
                 <div><strong>Orden:</strong> ORD-${ctx.id_orden} — ${escaparHtml(ctx.vehiculo_desc)}</div>
                 <div><strong>Servicio:</strong> ${escaparHtml(ctx.nombre_servicio)} (${ctx.minutos_estimados} min)</div>
+                <div><strong>Fin Estimado Proyectado:</strong> <span class="badge bg-info text-dark"><i class="far fa-clock me-1"></i>${escaparHtml(proyFin)}</span></div>
                 <div><strong>Cupo:</strong> ${ctx.cantidad_mecanicos} técnico(s) ${ctx.es_indivisible ? '<span class="badge bg-dark">Indivisible</span>' : ""}</div>
-                <div><strong>Especialidad obligatoria:</strong> ${ctx.tiene_obligatoria ? '<span class="badge bg-danger">Sí</span>' : '<span class="badge bg-secondary">No</span>'}</div>
-                <div><strong>Confirmación:</strong> ${regla.min_confirmacion} min | <strong>Tope pausa prol.:</strong> ${regla.tope_min_pausa_prol} min</div>
+                <div><strong>Esp. obligatoria:</strong> ${ctx.tiene_obligatoria ? '<span class="badge bg-danger">Sí</span>' : '<span class="badge bg-secondary">No</span>'}</div>
+                <div><strong>Confirmación:</strong> ${config.min_confirmacion ?? 15} min | <strong>Tope pausa prol.:</strong> ${config.tope_min_pausa_prol ?? 60} min</div>
             `;
 
             if (!d.elegible_asignar) {
                 alerta.classList.remove("d-none");
-                alerta.innerHTML = `<i class="fas fa-exclamation-triangle me-2"></i>${escaparHtml(d.motivo_bloqueo || "Sin disponibilidad actual.")}`;
-                btnConfirmar.disabled = Boolean(idAsigCola);
+                const motivoColaBadge = d.motivo_espera_cola
+                    ? ` <span class="badge bg-dark ms-1">Cola: ${escaparHtml(d.motivo_espera_cola)}</span>`
+                    : "";
+                alerta.innerHTML = `<i class="fas fa-exclamation-triangle me-2"></i>${escaparHtml(d.motivo_bloqueo || "Sin disponibilidad actual.")}${motivoColaBadge}`;
+                btnConfirmar.disabled = Boolean(idTareaCola);
                 btnConfirmar.innerHTML = `<i class="fas fa-hourglass-half me-1"></i>Registrar en Cola`;
             } else {
                 alerta.classList.add("d-none");
@@ -732,27 +1209,38 @@ function previsualizarRankingAuto(idOrden, idTipoServicio, idAsigCola = 0) {
             }
 
             if (!d.candidatos || d.candidatos.length === 0) {
-                tbody.innerHTML = `<tr><td colspan="10" class="text-center py-3 text-muted">Ningún mecánico superó el filtro duro binario en este momento.</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="15" class="text-center py-3 text-muted">Ningún mecánico de piso superó el filtro duro binario en este momento.</td></tr>`;
             } else {
                 tbody.innerHTML = d.candidatos.map(c => {
                     const m = c.metricas;
                     const rowCls = c.seleccionado ? "table-success" : "";
-                    const badgeSel = c.seleccionado ? `<span class="badge bg-success ms-1">Seleccionado</span>` : "";
-                    const badgePausa = c.en_pausa_prolongada ? `<span class="badge bg-warning text-dark ms-1">Libre Temporal</span>` : "";
+                    const rolSugerido = c.rol_sugerido || (c.posicion === 1 ? "Principal" : "Auxiliar");
+                    const badgeSel = c.seleccionado
+                        ? `<span class="badge bg-success ms-1">Seleccionado (${escaparHtml(rolSugerido)})</span>`
+                        : "";
+                    const estadoCandHtml = c.en_pausa_prolongada
+                        ? `<span class="badge bg-warning text-dark">Libre Temporal</span>`
+                        : `<span class="badge bg-success-subtle text-success border border-success-subtle">Disponible</span>`;
                     const espTxt = c.especialidades && c.especialidades.length > 0 ? c.especialidades.join(", ") : "General";
+
                     return `
                         <tr class="${rowCls} text-center">
                             <td class="fw-bold">#${c.posicion}</td>
                             <td class="text-start">
-                                <div class="fw-bold text-dark">${escaparHtml(c.nombre_completo)}${badgeSel}${badgePausa}</div>
+                                <div class="fw-bold text-dark">${escaparHtml(c.nombre_completo)}${badgeSel}</div>
                                 <small class="text-muted">${escaparHtml(c.puesto)} | Esp: ${escaparHtml(espTxt)}</small>
                             </td>
                             <td>${Number(m.Pe).toFixed(1)}</td>
                             <td>${Number(m.Pq).toFixed(1)}</td>
                             <td>${Number(m.Pt).toFixed(1)}</td>
                             <td>${Number(m.Pb).toFixed(1)}</td>
+                            <td>${Number(m.Pr).toFixed(1)}</td>
                             <td>${Number(m.Pm).toFixed(1)}</td>
                             <td>${Number(m.Ps).toFixed(1)}</td>
+                            <td>${Number(m.Pc).toFixed(1)}</td>
+                            <td>${Number(m.Ph).toFixed(1)}</td>
+                            <td>${Number(m.Pa).toFixed(1)}</td>
+                            <td>${estadoCandHtml}</td>
                             <td class="small">${formatearInactividad(c.segundos_inactivo)}<br><span class="text-muted">RD$ ${Number(c.sueldo).toLocaleString()}</span></td>
                             <td><span class="badge bg-primary fs-6">${Number(c.puntaje_calculado).toFixed(2)}</span></td>
                         </tr>`;
@@ -761,10 +1249,10 @@ function previsualizarRankingAuto(idOrden, idTipoServicio, idAsigCola = 0) {
 
             const contDesc = document.getElementById("contenedor_descartados_auto");
             if (!d.descartados || d.descartados.length === 0) {
-                contDesc.innerHTML = `<span class="text-success"><i class="fas fa-check me-1"></i>Ningún mecánico del departamento fue descartado.</span>`;
+                contDesc.innerHTML = `<span class="text-success"><i class="fas fa-check me-1"></i>Ningún mecánico de piso fue descartado.</span>`;
             } else {
                 contDesc.innerHTML = d.descartados.map(x =>
-                    `<span class="badge bg-light text-dark border me-2 mb-1 p-2"><strong>${escaparHtml(x.nombre_completo)}:</strong> ${escaparHtml(x.motivo)}</span>`
+                    `<span class="badge bg-light text-dark border me-2 mb-1 p-2"><strong>${escaparHtml(x.nombre_completo)} (${escaparHtml(x.puesto || "")}):</strong> ${escaparHtml(x.motivo)}</span>`
                 ).join("");
             }
         });
@@ -789,7 +1277,7 @@ function confirmarAsignacionAutoServicio() {
         .then(res => {
             if (res.success) {
                 cerrarModalUI("modalAsignacionAuto");
-                listar();
+                refrescarTableros();
                 cargarDependencias();
                 Swal.fire("Motor de Asignación", res.message, res.data && res.data.asignado ? "success" : "info");
             } else {
@@ -806,9 +1294,12 @@ function despacharColaCompleta() {
         .then(res => res.json())
         .then(res => {
             if (res.success) {
-                listar();
+                refrescarTableros();
                 cargarDependencias();
-                abrirModalAsignacionAuto();
+                const modalAuto = document.getElementById("modalAsignacionAuto");
+                if (modalAuto && modalAuto.classList.contains("show")) {
+                    abrirModalAsignacionAuto();
+                }
                 Swal.fire("Cola Procesada", res.message, res.asignados_count > 0 ? "success" : "info");
             } else {
                 Swal.fire("Error", res.message, "error");
@@ -821,22 +1312,22 @@ function verificarTimeouts(mostrarAlerta = true) {
         .then(res => res.json())
         .then(res => {
             if (res.success && res.data && res.data.vencidas > 0) {
-                listar();
+                refrescarTableros();
                 cargarDependencias();
                 if (mostrarAlerta) {
                     Swal.fire("Vencimientos Procesados", res.message, "info");
                 }
             } else if (mostrarAlerta) {
-                Swal.fire("Sin Vencimientos", res.message || "Todas las asignaciones están en tiempo.", "success");
+                Swal.fire("Sin Vencimientos", res.message || "Todas las tareas están en tiempo.", "success");
             }
         })
         .catch(() => {});
 }
 
-function rechazarAsignacion(idAsignacion) {
+function rechazarAsignacion(idTarea) {
     Swal.fire({
-        title: "¿Rechazar esta asignación?",
-        text: "El técnico actual quedará excluido para este servicio y el motor asignará automáticamente al siguiente mejor candidato disponible o lo enviará a En Cola.",
+        title: "¿Rechazar esta tarea?",
+        text: "El técnico actual quedará registrado como Rechazado y excluido para este servicio; el motor asignará automáticamente al siguiente mejor candidato disponible o lo enviará a En Cola.",
         icon: "warning",
         showCancelButton: true,
         confirmButtonColor: "#d33",
@@ -845,12 +1336,12 @@ function rechazarAsignacion(idAsignacion) {
     }).then(r => {
         if (!r.isConfirmed) return;
         const fd = new FormData();
-        fd.append("id_asignacion", idAsignacion);
+        fd.append("id_tarea", idTarea);
         fetch(`${API_TIEMPOS}?action=rechazar_asignacion`, { method: "POST", body: fd })
             .then(res => res.json())
             .then(data => {
                 if (data.success) {
-                    listar();
+                    refrescarTableros();
                     cargarDependencias();
                     Swal.fire("Reasignación", data.message, "success");
                 } else {
@@ -860,9 +1351,9 @@ function rechazarAsignacion(idAsignacion) {
     });
 }
 
-function abrirModalPausa(idAsignacion) {
+function abrirModalPausa(idTarea) {
     document.getElementById("formPausa").reset();
-    document.getElementById("id_asignacion_pausa").value = idAsignacion;
+    document.getElementById("id_tarea_pausa").value = idTarea;
     document.getElementById("tipo_pausa").value = "Corta";
     document.getElementById("causa_prolongada").value = "repuesto";
     document.getElementById("txt_filtrar_repuesto_pausa").value = "";
@@ -912,9 +1403,9 @@ function renderizarSelectRepuestosPausa(filtro) {
     }
 }
 
-function marcarListoReanudar(idAsignacion) {
+function marcarListoReanudar(idTarea) {
     Swal.fire({
-        title: "¿Marcar orden Lista para Reanudar?",
+        title: "¿Marcar tarea Lista para Reanudar?",
         text: "Pasará a estado Listo_Reanudar con prioridad Urgente sin interrumpir el trabajo actual del mecánico.",
         icon: "question",
         showCancelButton: true,
@@ -923,12 +1414,12 @@ function marcarListoReanudar(idAsignacion) {
     }).then(r => {
         if (!r.isConfirmed) return;
         const fd = new FormData();
-        fd.append("id_asignacion", idAsignacion);
+        fd.append("id_tarea", idTarea);
         fetch(`${API_TIEMPOS}?action=marcar_listo_reanudar`, { method: "POST", body: fd })
             .then(res => res.json())
             .then(data => {
                 if (data.success) {
-                    listar();
+                    refrescarTableros();
                     Swal.fire("Actualizado", data.message, "success");
                 } else {
                     Swal.fire("Atención", data.message, "warning");
@@ -937,10 +1428,10 @@ function marcarListoReanudar(idAsignacion) {
     });
 }
 
-function reanudarTrabajo(idAsignacion) {
+function reanudarTrabajo(idTarea) {
     Swal.fire({
         title: "¿Reanudar este trabajo ahora?",
-        text: "Se abrirá un nuevo tramo de tiempo activo para esta asignación.",
+        text: "Se abrirá un nuevo tramo de tiempo activo y se recalculará la hora estimada de finalización en horario laborable.",
         icon: "question",
         showCancelButton: true,
         confirmButtonText: "Sí, reanudar",
@@ -948,12 +1439,12 @@ function reanudarTrabajo(idAsignacion) {
     }).then(r => {
         if (!r.isConfirmed) return;
         const fd = new FormData();
-        fd.append("id_asignacion", idAsignacion);
+        fd.append("id_tarea", idTarea);
         fetch(`${API_TIEMPOS}?action=reanudar_tiempo`, { method: "POST", body: fd })
             .then(res => res.json())
             .then(data => {
                 if (data.success) {
-                    listar();
+                    refrescarTableros();
                     cargarDependencias();
                     Swal.fire("En Curso", data.message, "success");
                 } else {
@@ -963,7 +1454,7 @@ function reanudarTrabajo(idAsignacion) {
     });
 }
 
-function cargarServiciosPorOrden(idOrden, idServicioPreseleccionado = null, idAsigEdit = 0) {
+function cargarServiciosPorOrden(idOrden, idServicioPreseleccionado = null, idTareaEdit = 0) {
     const selServicio = document.getElementById("id_tipo_servicio");
     if (!idOrden) {
         selServicio.innerHTML = '<option value="" data-precio="">Seleccione primero una orden válida...</option>';
@@ -977,7 +1468,7 @@ function cargarServiciosPorOrden(idOrden, idServicioPreseleccionado = null, idAs
     selServicio.innerHTML = '<option value="" data-precio="">Cargando servicios disponibles...</option>';
     selServicio.disabled = true;
 
-    fetch(`${API_TIEMPOS}?action=cargar_servicios_orden&id_orden=${idOrden}&id_asig=${idAsigEdit}`)
+    fetch(`${API_TIEMPOS}?action=cargar_servicios_orden&id_orden=${idOrden}&id_tarea=${idTareaEdit}`)
         .then(res => res.json())
         .then(data => {
             selServicio.innerHTML = "";
@@ -1082,9 +1573,10 @@ function renderizarBadgesMecanicosSeleccionados() {
     const obligatorias = obtenerEspecialidadesObligatoriasServicioActual();
     contenedor.innerHTML = '<p class="text-muted small m-0" id="msg_sin_mecanicos" style="display:none;">No hay mecánicos seleccionados.</p>';
 
-    mecanicosSeleccionados.forEach(idStr => {
+    mecanicosSeleccionados.forEach((idStr, idx) => {
         const mec = cacheMecanicos.find(m => String(m.id_empleado) === String(idStr));
         const nombre = mec ? mec.nombre_completo : `Empleado #${idStr}`;
+        const rolTxt = idx === 0 ? "Principal" : "Auxiliar";
         const espTxt = mec && mec.especialidades && mec.especialidades.length > 0
             ? ` (${mec.especialidades.map(e => e.nombre).join(", ")})`
             : " (Sin esp.)";
@@ -1097,7 +1589,7 @@ function renderizarBadgesMecanicosSeleccionados() {
             : "badge bg-primary me-2 mb-2 p-2 fs-6 shadow-sm";
         span.id = `badge_mec_${idStr}`;
         const alertaIcon = incumple ? `<i class="fas fa-exclamation-triangle text-danger me-1" title="Falta: ${escaparHtml(faltantes.join(", "))}"></i>` : "";
-        span.innerHTML = `${alertaIcon}${escaparHtml(nombre)}<small class="fw-normal">${escaparHtml(espTxt)}</small> <i class="fas fa-times ms-2" style="cursor:pointer" onclick="removerMecanico('${idStr}')"></i>`;
+        span.innerHTML = `${alertaIcon}${escaparHtml(nombre)} <span class="badge bg-light text-dark ms-1">${rolTxt}</span><small class="fw-normal">${escaparHtml(espTxt)}</small> <i class="fas fa-times ms-2" style="cursor:pointer" onclick="removerMecanico('${idStr}')"></i>`;
         contenedor.appendChild(span);
     });
 }
@@ -1138,7 +1630,7 @@ function agregarMecanicoLista() {
     if (!id || !nombre) {
         Swal.fire({
             title: "Atención",
-            text: "Seleccione un mecánico de la lista desplegable.",
+            text: "Seleccione un mecánico de piso de la lista desplegable.",
             icon: "warning",
             target: document.getElementById("modalAsignacion")
         });
@@ -1205,7 +1697,7 @@ function removerMaquinaria(id) {
 function iniciarTrabajo(id) {
     Swal.fire({
         title: "¿Confirmar e iniciar este trabajo?",
-        text: "Se confirmará la asignación y comenzará el registro de tiempo.",
+        text: "Se confirmará la tarea y comenzará el registro de tiempo laborable.",
         icon: "question",
         showCancelButton: true,
         confirmButtonText: "Sí, confirmar e iniciar",
@@ -1213,12 +1705,12 @@ function iniciarTrabajo(id) {
     }).then(r => {
         if (!r.isConfirmed) return;
         const f = new FormData();
-        f.append("id_asignacion", id);
+        f.append("id_tarea", id);
         fetch(`${API_TIEMPOS}?action=iniciar_tiempo`, { method: "POST", body: f })
             .then(res => res.json())
             .then(data => {
                 if (data.success) {
-                    listar();
+                    refrescarTableros();
                     cargarDependencias();
                 } else {
                     Swal.fire("Atención", data.message, "error");
@@ -1229,8 +1721,8 @@ function iniciarTrabajo(id) {
 
 function eliminarAsignacion(id) {
     Swal.fire({
-        title: "¿Cancelar asignación?",
-        text: "Liberará la bahía si no existen otros trabajos activos en la orden.",
+        title: "¿Cancelar tarea?",
+        text: "Liberará la bahía si no existen otros trabajos activos en ella.",
         icon: "warning",
         showCancelButton: true,
         confirmButtonColor: "#d33",
@@ -1239,12 +1731,12 @@ function eliminarAsignacion(id) {
     }).then(r => {
         if (!r.isConfirmed) return;
         const fd = new FormData();
-        fd.append("id_asignacion", id);
+        fd.append("id_tarea", id);
         fetch(`${API_TIEMPOS}?action=eliminar_asignacion`, { method: "POST", body: fd })
             .then(res => res.json())
             .then(data => {
                 if (data.success) {
-                    listar();
+                    refrescarTableros();
                     cargarDependencias();
                     Swal.fire("Cancelada", data.message, "success");
                 } else {
@@ -1259,7 +1751,7 @@ function nuevaAsignacion() {
     document.getElementById("btnGuardarAsig").innerHTML = '<i class="fas fa-save me-2"></i>Crear Asignación Manual';
 
     document.getElementById("formAsignacion").reset();
-    document.getElementById("id_asignacion").value = "";
+    document.getElementById("id_tarea").value = "";
     document.getElementById("id_orden").value = "";
     document.getElementById("txt_buscar_orden").value = "";
     document.getElementById("txt_buscar_orden").disabled = false;
@@ -1282,7 +1774,7 @@ function nuevaAsignacion() {
     const now = new Date();
     document.getElementById("fecha_asignacion").value =
         `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    document.getElementById("hora_asignacion").value =
+    document.getElementById("hora_prog").value =
         `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 
     abrirModalUI("modalAsignacion");
@@ -1301,7 +1793,7 @@ function editarAsignacion(id) {
             }
 
             const d = data.data;
-            document.getElementById("id_asignacion").value = d.id_asignacion;
+            document.getElementById("id_tarea").value = d.id_tarea;
             document.getElementById("id_orden").value = d.id_orden;
             document.getElementById("txt_buscar_orden").value = `ORD-${d.id_orden} (Edición)`;
             document.getElementById("txt_buscar_orden").disabled = true;
@@ -1323,7 +1815,7 @@ function editarAsignacion(id) {
                 agregarMecanicoVisual(idEmp);
             });
 
-            cargarServiciosPorOrden(d.id_orden, d.id_tipo_servicio, d.id_asignacion);
+            cargarServiciosPorOrden(d.id_orden, d.id_tipo_servicio, d.id_tarea);
 
             const selBahia = document.getElementById("id_bahia");
             if (d.id_bahia) {
@@ -1336,7 +1828,7 @@ function editarAsignacion(id) {
 
             document.getElementById("id_precio").value = d.id_precio || "";
             document.getElementById("fecha_asignacion").value = d.fecha_asignacion;
-            document.getElementById("hora_asignacion").value = (d.hora_asignacion || "08:00").substring(0, 5);
+            document.getElementById("hora_prog").value = (d.hora_prog || "08:00").substring(0, 5);
 
             maquinariaSeleccionada = [];
             document.getElementById("contenedor_maquinaria").innerHTML = '<p class="text-muted small m-0" id="msg_sin_maquinaria">Ninguna asignada.</p>';
@@ -1350,7 +1842,7 @@ function editarAsignacion(id) {
 }
 
 function abrirModalTiempos(id, inicio) {
-    document.getElementById("id_asignacion_tiempo").value = id;
+    document.getElementById("id_tarea_tiempo").value = id;
     document.getElementById("lbl_hora_inicio").innerText = inicio;
     document.getElementById("lbl_hora_fin").innerText = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     document.getElementById("notas_hallazgos").value = "";
@@ -1387,6 +1879,16 @@ function cerrarModalUI(id) {
     document.querySelectorAll(".modal-backdrop").forEach(mb => mb.remove());
     document.body.classList.remove("modal-open");
     document.body.style.overflow = "";
+}
+
+function formatearMinutosEspera(minutos) {
+    const m = Math.max(0, parseInt(minutos || 0, 10));
+    const dias = Math.floor(m / 1440);
+    const horas = Math.floor((m % 1440) / 60);
+    const mins = m % 60;
+    if (dias > 0) return `${dias}d ${horas}h`;
+    if (horas > 0) return `${horas}h ${mins}m`;
+    return `${mins} min`;
 }
 
 function formatearInactividad(segundos) {

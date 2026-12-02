@@ -84,7 +84,7 @@ function cargarHistorialMecanicos() {
 
         if (data.data && data.data.length > 0) {
             data.data.forEach(r => {
-                let badgeClass = r.estado_asignacion === 'Completado' ? 'bg-success' : 'bg-warning text-dark';
+                let badgeClass = r.estado_tarea === 'Completado' ? 'bg-success' : 'bg-warning text-dark';
                 
                 let inicioFmt = r.inicio ? r.inicio : '<span class="text-muted fst-italic">No ha iniciado</span>';
                 let finFmt = r.fin ? r.fin : '<span class="text-muted fst-italic">En proceso...</span>';
@@ -94,7 +94,7 @@ function cargarHistorialMecanicos() {
                     <td class="fw-bold"><i class="fas fa-user-circle text-secondary me-2"></i>${r.mecanico}</td>
                     <td class="text-primary fw-bold">ORD-${r.id_orden}</td>
                     <td>${r.servicio}</td>
-                    <td><span class="badge ${badgeClass}">${r.estado_asignacion}</span></td>
+                    <td><span class="badge ${badgeClass}">${r.estado_tarea}</span></td>
                     <td class="small">${inicioFmt}</td>
                     <td class="small">${finFmt}</td>
                 `;

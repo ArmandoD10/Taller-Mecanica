@@ -48,10 +48,41 @@ $sqlListos = "SELECT COUNT(*) as total FROM orden o
 $resListos = $conexion->query($sqlListos);
 $listos_entrega = $resListos ? $resListos->fetch_assoc()['total'] : 0;
 
+$sucursal_int = (int)$id_sucursal_sesion;
+$filtroSucColaTrabajo = ($id_rol_usuario != 1 && $sucursal_int > 0)
+    ? " AND o.id_sucursal = $sucursal_int"
+    : "";
+$sqlColaTrabajo = "SELECT COUNT(*) AS total
+                   FROM cola_trabajo ct
+                   INNER JOIN tarea t ON ct.id_tarea = t.id_tarea AND t.estado = 'activo'
+                   INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio AND os.estado = 'activo'
+                   INNER JOIN orden o ON os.id_orden = o.id_orden AND o.estado = 'activo'
+                   WHERE ct.estado_cola = 'Esperando' $filtroSucColaTrabajo";
+$resColaTrabajo = $conexion->query($sqlColaTrabajo);
+$tareas_en_cola = $resColaTrabajo ? (int)$resColaTrabajo->fetch_assoc()['total'] : 0;
+
+$filtroSucColaInsp = ($id_rol_usuario != 1 && $sucursal_int > 0)
+    ? " AND id_sucursal = $sucursal_int"
+    : "";
+$sqlColaInsp = "SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN estado_cola = 'En Espera' THEN 1 ELSE 0 END) AS en_espera,
+                       SUM(CASE WHEN estado_cola = 'En Inspeccion' THEN 1 ELSE 0 END) AS en_inspeccion
+                FROM cola_inspeccion
+                WHERE estado_cola IN ('En Espera', 'En Inspeccion') $filtroSucColaInsp";
+$resColaInsp = $conexion->query($sqlColaInsp);
+$rowColaInsp = $resColaInsp ? $resColaInsp->fetch_assoc() : null;
+$vehiculos_cola_inspeccion = $rowColaInsp ? (int)$rowColaInsp['total'] : 0;
+$cola_insp_espera = $rowColaInsp ? (int)$rowColaInsp['en_espera'] : 0;
+$cola_insp_activa = $rowColaInsp ? (int)$rowColaInsp['en_inspeccion'] : 0;
+
 $stats = [
     "vehiculos_bahia" => $vehiculos_bahia,
     "presupuestos_pendientes" => $presupuestos_pendientes,
-    "listos_entrega" => $listos_entrega
+    "listos_entrega" => $listos_entrega,
+    "tareas_en_cola" => $tareas_en_cola,
+    "vehiculos_cola_inspeccion" => $vehiculos_cola_inspeccion,
+    "cola_insp_espera" => $cola_insp_espera,
+    "cola_insp_activa" => $cola_insp_activa
 ];
 
 // 4. Tabla de Vehículos en Taller
@@ -60,12 +91,16 @@ $sqlTabla = "SELECT o.id_orden,
                     CONCAT(m.nombre, ' ', v.modelo) AS marca_modelo, 
                     v.placa,
                     IFNULL((SELECT e.nombre FROM orden_estado oe JOIN estado e ON oe.id_estado = e.id_estado WHERE oe.id_orden = o.id_orden ORDER BY oe.sec_orden_estado DESC LIMIT 1), 'Ingresado') AS estado_actual,
-                    IFNULL((SELECT GROUP_CONCAT(DISTINCT p_emp.nombre SEPARATOR ', ') FROM asignacion_orden ao 
-                            JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion 
-                            JOIN detalle_asignacion_p dap ON ap.id_asignacion = dap.id_asignacion 
-                            JOIN empleado e ON dap.id_empleado = e.id_empleado 
-                            JOIN persona p_emp ON e.id_persona = p_emp.id_persona 
-                            WHERE ao.id_orden = o.id_orden AND ap.estado != 'eliminado' AND dap.estado = 'activo'), 'Sin asignar') AS mecanico
+                    IFNULL((SELECT GROUP_CONCAT(DISTINCT p_emp.nombre SEPARATOR ', ')
+                            FROM orden_servicio os
+                            INNER JOIN tarea t ON os.id_orden_servicio = t.id_orden_servicio
+                            INNER JOIN tarea_mecanico tm ON t.id_tarea = tm.id_tarea
+                            INNER JOIN empleado e ON tm.id_empleado = e.id_empleado
+                            INNER JOIN persona p_emp ON e.id_persona = p_emp.id_persona
+                            WHERE os.id_orden = o.id_orden
+                              AND os.estado = 'activo'
+                              AND t.estado != 'eliminado'
+                              AND tm.estado = 'activo'), 'Sin asignar') AS mecanico
              FROM orden o
              JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
              JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
@@ -138,23 +173,27 @@ $mostrarMisTrabajos = in_array("Taller", $modulos);
 $mis_trabajos = [];
 
 if ($mostrarMisTrabajos) {
-    $sqlMisTrabajos = "SELECT ao.id_orden, ts.nombre as servicio, ap.estado_asignacion, 
-                              DATE_FORMAT(ap.hora_asignacion, '%h:%i %p') as hora,
+    $sqlMisTrabajos = "SELECT os.id_orden, ts.nombre AS servicio, t.estado_tarea,
+                              t.tiempo_estimado_min,
+                              DATE_FORMAT(t.fecha_asignacion, '%h:%i %p') AS hora,
+                              DATE_FORMAT(t.fecha_fin_estimada, '%d/%m %h:%i %p') AS fecha_fin_estimada_fmt,
                               CONCAT(m.nombre, ' ', v.modelo) AS vehiculo
-                       FROM detalle_asignacion_p dap
-                       JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                       JOIN asignacion_orden ao ON ap.id_asignacion = ao.id_asignacion
-                       JOIN tipo_servicio ts ON ap.id_tipo_servicio = ts.id_tipo_servicio
-                       JOIN empleado_usuario eu ON dap.id_empleado = eu.id_empleado
-                       JOIN orden o ON ao.id_orden = o.id_orden
-                       JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
-                       JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
-                       JOIN marca m ON v.id_marca = m.id_marca
+                       FROM tarea_mecanico tm
+                       INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                       INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                       INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
+                       INNER JOIN empleado_usuario eu ON tm.id_empleado = eu.id_empleado
+                       INNER JOIN orden o ON os.id_orden = o.id_orden
+                       INNER JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
+                       INNER JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
+                       INNER JOIN marca m ON v.id_marca = m.id_marca
                        WHERE eu.id_usuario = '$id_usuario_sesion'
-                         AND ap.estado_asignacion IN ('Listo_Reanudar', 'En Curso', 'Pausado_Corta', 'Pendiente', 'Pausado_Prolongada')
-                         AND ap.estado = 'activo'
-                         AND dap.estado = 'activo'
-                       ORDER BY FIELD(ap.estado_asignacion, 'Listo_Reanudar', 'En Curso', 'Pausado_Corta', 'Pendiente', 'Pausado_Prolongada'), ap.fecha_asignacion ASC, ap.hora_asignacion ASC LIMIT 20";
+                         AND eu.estado = 'activo'
+                         AND t.estado_tarea IN ('Listo_Reanudar', 'En Curso', 'Pausado_Corta', 'Pendiente', 'Pausado_Prolongada')
+                         AND t.estado = 'activo'
+                         AND os.estado = 'activo'
+                         AND tm.estado = 'activo'
+                       ORDER BY FIELD(t.estado_tarea, 'Listo_Reanudar', 'En Curso', 'Pausado_Corta', 'Pendiente', 'Pausado_Prolongada'), t.fecha_asignacion ASC LIMIT 20";
     $resMisTrabajos = $conexion->query($sqlMisTrabajos);
     $mis_trabajos = $resMisTrabajos ? $resMisTrabajos->fetch_all(MYSQLI_ASSOC) : [];
 }
@@ -232,15 +271,18 @@ $mostrarProductividad = in_array("Resumen", $modulos) || in_array("RRHH", $modul
 $productividad_mecanicos = [];
 
 if ($mostrarProductividad) {
-    $sqlProd = "SELECT CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) as mecanico, 
-                       COUNT(ap.id_asignacion) as trabajos_completados
-                FROM detalle_asignacion_p dap
-                JOIN asignacion_personal ap ON dap.id_asignacion = ap.id_asignacion
-                JOIN empleado e ON dap.id_empleado = e.id_empleado
-                JOIN persona p ON e.id_persona = p.id_persona
-                WHERE ap.estado_asignacion = 'Completado' 
-                  AND MONTH(ap.fecha_asignacion) = MONTH(CURDATE()) 
-                  AND YEAR(ap.fecha_asignacion) = YEAR(CURDATE())
+    $sqlProd = "SELECT CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, '')) AS mecanico, 
+                       COUNT(DISTINCT t.id_tarea) AS trabajos_completados
+                FROM tarea_mecanico tm
+                INNER JOIN tarea t ON tm.id_tarea = t.id_tarea
+                INNER JOIN empleado e ON tm.id_empleado = e.id_empleado
+                INNER JOIN persona p ON e.id_persona = p.id_persona
+                WHERE t.estado_tarea = 'Completado' 
+                  AND t.estado != 'eliminado'
+                  AND tm.estado = 'activo'
+                  AND tm.estado_participacion = 'Completado'
+                  AND MONTH(COALESCE(t.fecha_fin_real, t.fecha_asignacion)) = MONTH(CURDATE()) 
+                  AND YEAR(COALESCE(t.fecha_fin_real, t.fecha_asignacion)) = YEAR(CURDATE())
                 GROUP BY e.id_empleado, p.nombre, p.apellido_p
                 ORDER BY trabajos_completados DESC LIMIT 5";
     $resProd = $conexion->query($sqlProd);
@@ -672,16 +714,16 @@ if ($mostrarRecepciones) {
             </header>
 
             <!-- Tarjetas de Métricas Fijas -->
-            <div class="row g-4 mb-4" id="fila-metricas">
+            <div class="row g-3 mb-4" id="fila-metricas">
                 <?php if (in_array("Taller", $modulos) || in_array("Resumen", $modulos)) : ?>
-                <div class="col-xl-3 col-md-6 widget-panel" id="widget-metricas-bahia">
-                    <a href="/Taller/Taller-Mecanica/view/Taller/RegistroTiempo.php" class="card metric-card shadow-sm border-start border-primary border-4 p-4">
+                <div class="col-xxl-2 col-xl-4 col-md-6 widget-panel" id="widget-metricas-bahia">
+                    <a href="/Taller/Taller-Mecanica/view/Taller/RegistroTiempo.php" class="card metric-card shadow-sm border-start border-primary border-4 p-3">
                         <div class="d-flex justify-content-between align-items-center">
                             <div>
-                                <h6 class="text-muted fw-bold mb-2">Vehículos en Bahía</h6>
+                                <h6 class="text-muted fw-bold mb-1 small">Vehículos en Bahía</h6>
                                 <h2 class="mb-0 fw-bolder text-dark"><?php echo $stats['vehiculos_bahia']; ?></h2>
                             </div>
-                            <div class="bg-primary bg-opacity-10 text-primary rounded p-3 fs-4">
+                            <div class="bg-primary bg-opacity-10 text-primary rounded p-3 fs-5">
                                 <i class="fas fa-tools"></i>
                             </div>
                         </div>
@@ -690,36 +732,71 @@ if ($mostrarRecepciones) {
                         </div>
                     </a>
                 </div>
+
+                <div class="col-xxl-2 col-xl-4 col-md-6 widget-panel" id="widget-metricas-cola-trabajo">
+                    <a href="/Taller/Taller-Mecanica/view/Taller/RegistroTiempo.php#cola" class="card metric-card shadow-sm border-start border-danger border-4 p-3">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <div>
+                                <h6 class="text-muted fw-bold mb-1 small">Tareas En Cola</h6>
+                                <h2 class="mb-0 fw-bolder text-dark"><?php echo $stats['tareas_en_cola']; ?></h2>
+                            </div>
+                            <div class="bg-danger bg-opacity-10 text-danger rounded p-3 fs-5">
+                                <i class="fas fa-layer-group"></i>
+                            </div>
+                        </div>
+                        <div class="mt-3">
+                            <span class="text-danger small fw-bold">Ver cola piso <i class="fas fa-arrow-right ms-1"></i></span>
+                        </div>
+                    </a>
+                </div>
+
+                <div class="col-xxl-2 col-xl-4 col-md-6 widget-panel" id="widget-metricas-cola-inspeccion">
+                    <a href="/Taller/Taller-Mecanica/view/Taller/MInspeccion.php" class="card metric-card shadow-sm border-start border-secondary border-4 p-3">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <div>
+                                <h6 class="text-muted fw-bold mb-1 small">Cola de Inspección</h6>
+                                <h2 class="mb-0 fw-bolder text-dark"><?php echo $stats['vehiculos_cola_inspeccion']; ?></h2>
+                            </div>
+                            <div class="bg-secondary bg-opacity-10 text-secondary rounded p-3 fs-5">
+                                <i class="fas fa-clipboard-check"></i>
+                            </div>
+                        </div>
+                        <div class="mt-3 d-flex justify-content-between align-items-center">
+                            <span class="text-muted" style="font-size: 0.72rem;">Esp: <strong><?php echo $stats['cola_insp_espera']; ?></strong> | Act: <strong><?php echo $stats['cola_insp_activa']; ?></strong></span>
+                            <span class="text-dark small fw-bold"><i class="fas fa-arrow-right"></i></span>
+                        </div>
+                    </a>
+                </div>
                 <?php endif; ?>
                 
                 <?php if (in_array("Facturacion", $modulos) || in_array("Resumen", $modulos)) : ?>
-                <div class="col-xl-3 col-md-6 widget-panel" id="widget-metricas-presupuestos">
-                    <a href="/Taller/Taller-Mecanica/view/Facturacion/Cotizacion.php" class="card metric-card shadow-sm border-start border-warning border-4 p-4">
+                <div class="col-xxl-2 col-xl-4 col-md-6 widget-panel" id="widget-metricas-presupuestos">
+                    <a href="/Taller/Taller-Mecanica/view/Facturacion/Cotizacion.php" class="card metric-card shadow-sm border-start border-warning border-4 p-3">
                         <div class="d-flex justify-content-between align-items-center">
                             <div>
-                                <h6 class="text-muted fw-bold mb-2">Presupuestos Ptes.</h6>
+                                <h6 class="text-muted fw-bold mb-1 small">Presupuestos Ptes.</h6>
                                 <h2 class="mb-0 fw-bolder text-dark"><?php echo $stats['presupuestos_pendientes']; ?></h2>
                             </div>
-                            <div class="bg-warning bg-opacity-10 text-warning rounded p-3 fs-4">
+                            <div class="bg-warning bg-opacity-10 text-warning rounded p-3 fs-5">
                                 <i class="fas fa-file-invoice-dollar"></i>
                             </div>
                         </div>
                         <div class="mt-3">
-                            <span class="text-dark small fw-bold">Revisar cotizaciones <i class="fas fa-arrow-right ms-1"></i></span>
+                            <span class="text-dark small fw-bold">Cotizaciones <i class="fas fa-arrow-right ms-1"></i></span>
                         </div>
                     </a>
                 </div>
                 <?php endif; ?>
                 
                 <?php if (in_array("Taller", $modulos) || in_array("Facturacion", $modulos) || in_array("Resumen", $modulos)) : ?>
-                <div class="col-xl-3 col-md-6 widget-panel" id="widget-metricas-entregas">
-                    <a href="/Taller/Taller-Mecanica/view/Taller/EntregaServicio.php" class="card metric-card shadow-sm border-start border-success border-4 p-4">
+                <div class="col-xxl-2 col-xl-4 col-md-6 widget-panel" id="widget-metricas-entregas">
+                    <a href="/Taller/Taller-Mecanica/view/Taller/EntregaServicio.php" class="card metric-card shadow-sm border-start border-success border-4 p-3">
                         <div class="d-flex justify-content-between align-items-center">
                             <div>
-                                <h6 class="text-muted fw-bold mb-2">Listos para Entrega</h6>
+                                <h6 class="text-muted fw-bold mb-1 small">Listos para Entrega</h6>
                                 <h2 class="mb-0 fw-bolder text-dark"><?php echo $stats['listos_entrega']; ?></h2>
                             </div>
-                            <div class="bg-success bg-opacity-10 text-success rounded p-3 fs-4">
+                            <div class="bg-success bg-opacity-10 text-success rounded p-3 fs-5">
                                 <i class="fas fa-check-circle"></i>
                             </div>
                         </div>
@@ -731,18 +808,18 @@ if ($mostrarRecepciones) {
                 <?php endif; ?>
 
                 <?php if (in_array("Inventario", $modulos)) : ?>
-                <div class="col-xl-3 col-md-6 widget-panel" id="widget-metricas-stock">
-                    <a href="/Taller/Taller-Mecanica/view/Inventario/MArticulo.php?mode=readonly" class="card metric-card shadow-sm border-start border-info border-4 p-4" style="background-color: #f8fcfd;">
-                        <div class="d-flex justify-content-between align-items-center mb-3">
+                <div class="col-xxl-2 col-xl-4 col-md-6 widget-panel" id="widget-metricas-stock">
+                    <a href="/Taller/Taller-Mecanica/view/Inventario/MArticulo.php?mode=readonly" class="card metric-card shadow-sm border-start border-info border-4 p-3" style="background-color: #f8fcfd;">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
                             <div>
-                                <h6 class="text-info fw-bold mb-1">Consulta de Stock</h6>
-                                <span class="text-muted small fw-bold">Disponibilidad Global</span>
+                                <h6 class="text-info fw-bold mb-1 small">Consulta de Stock</h6>
+                                <span class="text-muted" style="font-size: 0.75rem;">Disponibilidad Global</span>
                             </div>
-                            <div class="bg-white text-info rounded-circle shadow-sm p-3 fs-5 d-flex align-items-center justify-content-center">
+                            <div class="bg-white text-info rounded-circle shadow-sm p-2 fs-6 d-flex align-items-center justify-content-center" style="width: 38px; height: 38px;">
                                 <i class="fas fa-search"></i>
                             </div>
                         </div>
-                        <button class="btn btn-sm btn-info text-white w-100 fw-bold shadow-sm">Buscar Repuesto</button>
+                        <span class="btn btn-sm btn-info text-white w-100 fw-bold shadow-sm mt-1">Buscar Repuesto</span>
                     </a>
                 </div>
                 <?php endif; ?>
@@ -871,20 +948,32 @@ if ($mostrarRecepciones) {
                                             <tr><td colspan="2" class="text-center py-5 text-muted"><i class="fas fa-coffee fs-4 d-block mb-2 text-success"></i> No tienes trabajos pendientes asignados.</td></tr>
                                         <?php else: ?>
                                             <?php foreach($mis_trabajos as $trabajo): 
-                                                $badgeCls = $trabajo['estado_asignacion'] == 'En Curso' ? 'bg-warning text-dark' : 'bg-secondary';
+                                                $badgeCls = $trabajo['estado_tarea'] == 'En Curso' ? 'bg-warning text-dark' : 'bg-secondary';
+                                                $estMinTarea = (int)($trabajo['tiempo_estimado_min'] ?? 0);
+                                                $finEstFmt = $trabajo['fecha_fin_estimada_fmt'] ?? '';
                                             ?>
                                             <tr>
                                                 <td class="ps-4">
-                                                    <div class="fw-bold text-dark text-truncate" style="max-width: 150px;">
+                                                    <div class="fw-bold text-dark text-truncate" style="max-width: 165px;">
                                                         #<?php echo $trabajo['id_orden']; ?> - <?php echo $trabajo['vehiculo']; ?>
                                                     </div>
-                                                    <div class="text-muted" style="font-size: 0.75rem;"><i class="far fa-clock"></i> Prog: <?php echo $trabajo['hora']; ?></div>
+                                                    <div class="text-muted" style="font-size: 0.72rem;">
+                                                        <i class="far fa-clock"></i> Asig: <?php echo $trabajo['hora']; ?>
+                                                        <?php if ($estMinTarea > 0): ?>
+                                                            &bull; Est: <strong><?php echo $estMinTarea; ?>m</strong>
+                                                        <?php endif; ?>
+                                                    </div>
+                                                    <?php if (!empty($finEstFmt)): ?>
+                                                    <div class="text-primary fw-semibold" style="font-size: 0.72rem;">
+                                                        <i class="fas fa-hourglass-half"></i> Fin Est.: <?php echo $finEstFmt; ?>
+                                                    </div>
+                                                    <?php endif; ?>
                                                 </td>
                                                 <td class="text-center pe-4">
                                                     <div class="fw-bold text-dark text-truncate" style="max-width: 130px;" title="<?php echo $trabajo['servicio']; ?>">
                                                         <?php echo $trabajo['servicio']; ?>
                                                     </div>
-                                                    <span class="badge <?php echo $badgeCls; ?> shadow-sm" style="font-size: 0.70rem;"><?php echo $trabajo['estado_asignacion']; ?></span>
+                                                    <span class="badge <?php echo $badgeCls; ?> shadow-sm" style="font-size: 0.70rem;"><?php echo $trabajo['estado_tarea']; ?></span>
                                                 </td>
                                             </tr>
                                             <?php endforeach; ?>

@@ -134,6 +134,7 @@ switch ($action) {
         $conexion->commit();
         echo json_encode([
             'success' => true,
+            'tareas_listas_reanudar' => $ordenesReactivadas,
             'ordenes_listas_reanudar' => $ordenesReactivadas,
         ]);
     } catch (Exception $e) {

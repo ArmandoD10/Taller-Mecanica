@@ -75,22 +75,22 @@ switch ($action) {
     $stmt_t->execute();
     $trabajos = $stmt_t->get_result()->fetch_all(MYSQLI_ASSOC);
 
-    // 3. SERVICIOS Y TIEMPOS (Se mantiene igual)
-    $sql_servicios = "SELECT ts.nombre as servicio,
-                             GROUP_CONCAT(CONCAT(per.nombre, ' ', IFNULL(per.apellido_p, '')) SEPARATOR ', ') as mecanicos,
-                             TIME_FORMAT(MAX(ap.hora_asignacion), '%h:%i %p') as hora_inicio,
-                             NULL as hora_fin,
-                             MAX(ap.estado_asignacion) as estado_asignacion,
-                             NULL as notas_hallazgos
+    // 3. SERVICIOS Y TIEMPOS
+    $sql_servicios = "SELECT ts.nombre AS servicio,
+                             GROUP_CONCAT(DISTINCT CONCAT(per.nombre, ' ', IFNULL(per.apellido_p, '')) SEPARATOR ', ') AS mecanicos,
+                             DATE_FORMAT(COALESCE(MIN(t.fecha_inicio_real), MIN(rt.hora_inicio)), '%h:%i %p') AS hora_inicio,
+                             DATE_FORMAT(COALESCE(MAX(t.fecha_fin_real), MAX(rt.hora_fin)), '%h:%i %p') AS hora_fin,
+                             MAX(t.estado_tarea) AS estado_tarea,
+                             GROUP_CONCAT(DISTINCT rt.notas_hallazgos SEPARATOR '; ') AS notas_hallazgos
                       FROM orden_servicio os
-                      JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
-                      LEFT JOIN asignacion_orden ao ON os.id_orden = ao.id_orden
-                      LEFT JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion AND ap.id_tipo_servicio = os.id_tipo_servicio
-                      LEFT JOIN detalle_asignacion_p dap ON ap.id_asignacion = dap.id_asignacion
-                      LEFT JOIN empleado emp ON dap.id_empleado = emp.id_empleado
+                      INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
+                      LEFT JOIN tarea t ON t.id_orden_servicio = os.id_orden_servicio AND t.estado != 'eliminado'
+                      LEFT JOIN tarea_mecanico tm ON tm.id_tarea = t.id_tarea AND tm.estado = 'activo'
+                      LEFT JOIN empleado emp ON tm.id_empleado = emp.id_empleado
                       LEFT JOIN persona per ON emp.id_persona = per.id_persona
-                      WHERE os.id_orden = ?
-                      GROUP BY os.id_tipo_servicio";
+                      LEFT JOIN registro_tiempos rt ON rt.id_tarea = t.id_tarea AND rt.estado = 'activo'
+                      WHERE os.id_orden = ? AND os.estado != 'eliminado'
+                      GROUP BY os.id_orden_servicio, ts.nombre";
     $stmt_s = $conexion->prepare($sql_servicios);
     $stmt_s->bind_param("i", $id_orden);
     $stmt_s->execute();

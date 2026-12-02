@@ -167,36 +167,32 @@ function obtener_detalle_factura($conexion) {
         if($resFac && $resFac->num_rows > 0) {
             $id_orden = $resFac->fetch_assoc()['id_orden'];
             if($id_orden) {
-                // ========================================================
-                // MAGIA ANTI-DOBLE COBRO EN EL DETALLE DE CUENTAS POR COBRAR
-                // ========================================================
-                $sqlServ = "SELECT ap.id_tipo_servicio, ts.nombre AS descripcion, 1 AS cantidad
-                            FROM asignacion_orden ao
-                            JOIN asignacion_personal ap ON ao.id_asignacion = ap.id_asignacion
-                            JOIN Tipo_Servicio ts ON ap.id_tipo_servicio = ts.id_tipo_servicio
-                            WHERE ao.id_orden = $id_orden AND ap.estado != 'eliminado' ORDER BY ap.id_asignacion ASC";
+                $id_orden = (int)$id_orden;
+                $sqlServ = "SELECT os.id_tipo_servicio,
+                                   ts.nombre AS descripcion,
+                                   IFNULL(os.cantidad, 1) AS cantidad,
+                                   COALESCE(
+                                       NULLIF(os.precio_estimado, 0),
+                                       (SELECT p.monto FROM taller tal INNER JOIN precio p ON tal.id_precio = p.id_precio WHERE tal.id_orden = os.id_orden AND tal.estado = 'activo' ORDER BY tal.id_taller ASC LIMIT 1),
+                                       ts.precio,
+                                       0
+                                   ) AS precio
+                            FROM orden_servicio os
+                            INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
+                            WHERE os.id_orden = $id_orden AND os.estado = 'activo'
+                            ORDER BY os.id_orden_servicio ASC";
                 $resServ = $conexion->query($sqlServ);
-                
+
                 if($resServ) {
-                    $servs = $resServ->fetch_all(MYSQLI_ASSOC);
-                    $sqlPrecios = "SELECT p.monto AS precio FROM taller t JOIN Precio p ON t.id_precio = p.id_precio WHERE t.id_orden = $id_orden AND t.estado = 'activo' ORDER BY t.id_taller ASC";
-                    $precios = $conexion->query($sqlPrecios)->fetch_all(MYSQLI_ASSOC);
-                    
-                    $vistos = []; // Array de control EXCLUSIVO para servicios
-                    foreach($servs as $idx => $s) {
-                        $id_serv = $s['id_tipo_servicio'];
-                        
-                        // Si el servicio ya se cobró, lo ignoramos para que no salga doble en la tabla.
-                        if(in_array($id_serv, $vistos)) continue; 
-                        $vistos[] = $id_serv;
-                        
-                        $precio = isset($precios[$idx]) ? (float)$precios[$idx]['precio'] : 0;
+                    while($s = $resServ->fetch_assoc()) {
+                        $cant = max(1, (int)$s['cantidad']);
+                        $precio = (float)$s['precio'];
                         if($precio > 0) {
                             $detalles[] = [
                                 'descripcion' => $s['descripcion'],
-                                'cantidad' => 1,
+                                'cantidad' => $cant,
                                 'precio' => $precio,
-                                'subtotal' => $precio
+                                'subtotal' => $cant * $precio
                             ];
                         }
                     }

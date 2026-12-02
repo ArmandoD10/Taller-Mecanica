@@ -57,7 +57,8 @@ function actualizarTablaInspecciones() {
                 (i.id_inspeccion || '').toString().includes(busqueda)
             );
 
-            if(cnt) cnt.textContent = `${filtrados.length} Inspecciones`;
+            const disponiblesCount = filtrados.filter(i => !(parseInt(i.id_orden_activa || 0, 10) > 0)).length;
+            if(cnt) cnt.textContent = `${disponiblesCount} Inspecciones`;
 
             tbody.innerHTML = '';
 
@@ -72,15 +73,29 @@ function actualizarTablaInspecciones() {
                 const placa = ins.placa || 'SIN PLACA';
                 const cliente = ins.cliente_nombre || 'Cliente no reg.';
                 const criticos = parseInt(ins.hallazgos_criticos || 0);
+                const idOrdActiva = parseInt(ins.id_orden_activa || 0, 10);
                 
                 const badgeColor = criticos > 0 ? 'bg-danger' : 'bg-warning text-dark';
+                const badgeOrdenActiva = idOrdActiva > 0
+                    ? `<span class="badge bg-warning text-dark border border-warning ms-1" style="font-size:0.7rem"><i class="fas fa-lock me-1"></i>Orden activa ORD-${idOrdActiva}</span>`
+                    : '';
+
+                const colAccion = idOrdActiva > 0
+                    ? `<span class="badge bg-warning text-dark border border-warning d-inline-block mb-1"><i class="fas fa-exclamation-circle me-1"></i>Orden activa ORD-${idOrdActiva}</span><br>
+                       <button class="btn btn-secondary btn-sm fw-bold px-3" disabled title="El vehículo [${placa}] ya tiene la orden activa ORD-${idOrdActiva} en proceso.">
+                           <i class="fas fa-ban me-1"></i> Crear Orden
+                       </button>`
+                    : `<button class="btn btn-success btn-sm fw-bold px-3 shadow-sm" 
+                               onclick="prepararNuevaOrden(${ins.id_inspeccion})">
+                           <i class="fas fa-file-signature me-1"></i> Crear Orden
+                       </button>`;
 
                 tbody.innerHTML += `
-                    <tr>
+                    <tr class="${idOrdActiva > 0 ? 'table-light text-muted' : ''}">
                         <td class="ps-4 fw-bold text-primary">#${ins.id_inspeccion}</td>
                         <td>
                             <div class="fw-bold text-dark">${marca} ${modelo}</div>
-                            <small class="badge bg-dark" style="font-size:0.7rem">${placa}</small>
+                            <small class="badge bg-dark" style="font-size:0.7rem">${placa}</small>${badgeOrdenActiva}
                         </td>
                         <td>${cliente}</td>
                         <td><span class="badge bg-light text-dark border small">General</span></td>
@@ -88,12 +103,7 @@ function actualizarTablaInspecciones() {
                             <span class="badge ${badgeColor}">${criticos} Críticos</span>
                         </td>
                         <td class="small text-muted">${ins.fecha_inspeccion}</td>
-                        <td class="text-center">
-                            <button class="btn btn-success btn-sm fw-bold px-3 shadow-sm" 
-                                    onclick="prepararNuevaOrden(${ins.id_inspeccion})">
-                                <i class="fas fa-file-signature me-1"></i> Crear Orden
-                            </button>
-                        </td>
+                        <td class="text-center">${colAccion}</td>
                     </tr>`;
             });
 
@@ -108,12 +118,24 @@ function actualizarTablaInspecciones() {
  * 2. PREPARACIÓN DEL MODAL DE ORDEN
  */
 function prepararNuevaOrden(idInspeccion) {
+    const insLocal = inventarioInspecciones.find(i => parseInt(i.id_inspeccion, 10) === parseInt(idInspeccion, 10));
+    if (insLocal && parseInt(insLocal.id_orden_activa || 0, 10) > 0) {
+        const placaLocal = insLocal.placa || `#${insLocal.id_vehiculo || ''}`;
+        Swal.fire('Orden Activa', `El vehículo [${placaLocal}] ya tiene la orden activa ORD-${insLocal.id_orden_activa} en proceso.`, 'warning');
+        return;
+    }
+
     idInspeccionSeleccionada = idInspeccion;
 
     fetch(`../../modules/Taller/Archivo_Orden.php?action=obtener_detalle_inspeccion&id=${idInspeccion}`)
     .then(res => res.json())
     .then(res => {
-        // SE AGREGÓ: Carga del color del vehículo
+        if (res.info_vehiculo && parseInt(res.info_vehiculo.id_orden_activa || 0, 10) > 0) {
+            const placaSrv = res.info_vehiculo.placa || 'S/P';
+            Swal.fire('Orden Activa', `El vehículo [${placaSrv}] ya tiene la orden activa ORD-${res.info_vehiculo.id_orden_activa} en proceso.`, 'warning');
+            actualizarTablaInspecciones();
+            return;
+        }
         if (res.info_vehiculo) {
             document.getElementById('modal_cliente_nombre').textContent = res.info_vehiculo.cliente_nombre;
             document.getElementById('modal_vehiculo_placa').textContent = res.info_vehiculo.placa || 'N/A';

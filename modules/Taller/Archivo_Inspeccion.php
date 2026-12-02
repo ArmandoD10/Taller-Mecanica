@@ -236,15 +236,39 @@ function cargar_vehiculos_cliente(mysqli $conexion): void
     $id_cliente = (int)($_GET['id_cliente'] ?? 0);
     $sql = "SELECT v.sec_vehiculo AS id_vehiculo, v.placa, v.vin_chasis,
                    IFNULL(v.kilometraje_actual, 0) AS kilometraje_actual,
-                   m.nombre AS marca, v.modelo AS modelo
+                   m.nombre AS marca, v.modelo AS modelo,
+                   (SELECT o.id_orden
+                    FROM orden o
+                    INNER JOIN inspeccion i ON i.id_inspeccion = o.id_inspeccion
+                    WHERE i.id_vehiculo = v.sec_vehiculo
+                      AND o.estado = 'activo'
+                      AND COALESCE(
+                          (SELECT oe.id_estado
+                           FROM orden_estado oe
+                           WHERE oe.id_orden = o.id_orden
+                           ORDER BY oe.sec_orden_estado DESC
+                           LIMIT 1),
+                          1
+                      ) <> 6
+                    ORDER BY o.id_orden DESC
+                    LIMIT 1) AS id_orden_activa
             FROM vehiculo v
             LEFT JOIN marca m ON v.id_marca = m.id_marca
             WHERE v.id_cliente = ? AND v.estado = 'activo'";
     $stmt = $conexion->prepare($sql);
-    $stmt->bind_param("i", $id_cliente);
-    $stmt->execute();
-    $res = $stmt->get_result();
-    echo json_encode(['success' => true, 'data' => $res->fetch_all(MYSQLI_ASSOC)]);
+    $res = null;
+    try {
+        $stmt->bind_param("i", $id_cliente);
+        $stmt->execute();
+        $res = $stmt->get_result();
+        $rows = $res ? $res->fetch_all(MYSQLI_ASSOC) : [];
+    } finally {
+        if ($res instanceof mysqli_result) {
+            $res->free();
+        }
+        $stmt->close();
+    }
+    echo json_encode(['success' => true, 'data' => $rows]);
 }
 
 function listar_cola_inspeccion(mysqli $conexion, int $idSucursal): void
@@ -274,6 +298,7 @@ function registrar_llegada_cola(mysqli $conexion, int $idSucursal, int $idUsuari
 
     try {
         $colaService = new ColaInspeccionService($conexion);
+        $colaService->validarSinOrdenActivaVehiculo($idVehiculo, false);
         $res = $colaService->encolarVehiculo($suc, $idVehiculo, $idUsuario, $idCotizacion, true);
         echo json_encode([
             'success' => true,
@@ -462,9 +487,18 @@ function guardar(mysqli $conexion, int $idSucursalFallback, int $usuarioCreacion
 
         if ($idOrdenPrevia > 0) {
             $stmtGet = $conexion->prepare("SELECT id_inspeccion FROM orden WHERE id_orden = ? LIMIT 1 FOR UPDATE");
-            $stmtGet->bind_param("i", $idOrdenPrevia);
-            $stmtGet->execute();
-            $rowOrd = $stmtGet->get_result()->fetch_assoc();
+            $resGet = null;
+            try {
+                $stmtGet->bind_param("i", $idOrdenPrevia);
+                $stmtGet->execute();
+                $resGet = $stmtGet->get_result();
+                $rowOrd = $resGet ? $resGet->fetch_assoc() : null;
+            } finally {
+                if ($resGet instanceof mysqli_result) {
+                    $resGet->free();
+                }
+                $stmtGet->close();
+            }
             if (!$rowOrd || empty($rowOrd['id_inspeccion'])) {
                 throw new Exception("No se encontró la inspección asociada a la orden ORD-$idOrdenPrevia.");
             }
@@ -486,11 +520,21 @@ function guardar(mysqli $conexion, int $idSucursalFallback, int $usuarioCreacion
             guardarChecklistYTrabajos($conexion, $idInspeccion, $trabajosSeleccionados, $_POST, true);
 
             $resEst = $conexion->query("SELECT id_estado FROM estado WHERE nombre = 'Reparación' LIMIT 1");
-            if ($resEst && $resEst->num_rows > 0) {
-                $idEstRep = (int)$resEst->fetch_assoc()['id_estado'];
-                $stmtOE = $conexion->prepare("INSERT INTO orden_estado (id_orden, id_estado, usuario_creacion) VALUES (?, ?, ?)");
-                $stmtOE->bind_param("iii", $idOrdenPrevia, $idEstRep, $usuarioCreacion);
-                $stmtOE->execute();
+            if ($resEst) {
+                try {
+                    if ($resEst->num_rows > 0) {
+                        $idEstRep = (int)$resEst->fetch_assoc()['id_estado'];
+                        $stmtOE = $conexion->prepare("INSERT INTO orden_estado (id_orden, id_estado, usuario_creacion) VALUES (?, ?, ?)");
+                        try {
+                            $stmtOE->bind_param("iii", $idOrdenPrevia, $idEstRep, $usuarioCreacion);
+                            $stmtOE->execute();
+                        } finally {
+                            $stmtOE->close();
+                        }
+                    }
+                } finally {
+                    $resEst->free();
+                }
             }
 
             $resAuto = $motor->asignarOrdenCompleta($idOrdenPrevia, $usuarioCreacion, true, false);
@@ -514,10 +558,19 @@ function guardar(mysqli $conexion, int $idSucursalFallback, int $usuarioCreacion
                      LIMIT 1
                      FOR UPDATE"
                 );
-                $stmtCurso->bind_param("ii", $idVehiculo, $idSucursalActual);
-                $stmtCurso->execute();
-                if ($rCurso = $stmtCurso->get_result()->fetch_assoc()) {
-                    $idInspeccionCurso = (int)$rCurso['id_inspeccion'];
+                $resCurso = null;
+                try {
+                    $stmtCurso->bind_param("ii", $idVehiculo, $idSucursalActual);
+                    $stmtCurso->execute();
+                    $resCurso = $stmtCurso->get_result();
+                    if ($resCurso && ($rCurso = $resCurso->fetch_assoc())) {
+                        $idInspeccionCurso = (int)$rCurso['id_inspeccion'];
+                    }
+                } finally {
+                    if ($resCurso instanceof mysqli_result) {
+                        $resCurso->free();
+                    }
+                    $stmtCurso->close();
                 }
             }
 
@@ -548,6 +601,8 @@ function guardar(mysqli $conexion, int $idSucursalFallback, int $usuarioCreacion
                     throw new Exception("Debe seleccionar un vehículo válido.");
                 }
 
+                $colaService->validarSinOrdenActivaVehiculo($idVehiculo, true);
+
                 $config = $motor->obtenerConfiguracionTaller($idSucursalActual);
                 $tiempoEstMin = max(1, (int)$config['tiempo_estimado_inspeccion_min']);
                 $horarioDepto = $motor->obtenerHorarioDepartamento('Mecánica');
@@ -570,23 +625,27 @@ function guardar(mysqli $conexion, int $idSucursalFallback, int $usuarioCreacion
                             hora_fin_inspeccion, duracion_inspeccion_min, estado_inspeccion, estado, usuario_creacion)
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Completada', 'activo', ?)";
                 $stmtIns = $conexion->prepare($sqlIns);
-                $stmtIns->bind_param(
-                    "iiiississsii",
-                    $idVehiculo,
-                    $idEmpleado,
-                    $idSucursalActual,
-                    $kilometraje,
-                    $combustible,
-                    $motivoVisita,
-                    $tiempoEstMin,
-                    $inicioStr,
-                    $finEstStr,
-                    $finStr,
-                    $duracionMin,
-                    $usuarioCreacion
-                );
-                $stmtIns->execute();
-                $idInspeccion = (int)$stmtIns->insert_id;
+                try {
+                    $stmtIns->bind_param(
+                        "iiiississsii",
+                        $idVehiculo,
+                        $idEmpleado,
+                        $idSucursalActual,
+                        $kilometraje,
+                        $combustible,
+                        $motivoVisita,
+                        $tiempoEstMin,
+                        $inicioStr,
+                        $finEstStr,
+                        $finStr,
+                        $duracionMin,
+                        $usuarioCreacion
+                    );
+                    $stmtIns->execute();
+                    $idInspeccion = (int)$stmtIns->insert_id;
+                } finally {
+                    $stmtIns->close();
+                }
 
                 guardarChecklistYTrabajos($conexion, $idInspeccion, $trabajosSeleccionados, $_POST, false);
 
@@ -600,9 +659,21 @@ function guardar(mysqli $conexion, int $idSucursalFallback, int $usuarioCreacion
                      LIMIT 1
                      FOR UPDATE"
                 );
-                $stmtColaEsp->bind_param("ii", $idSucursalActual, $idVehiculo);
-                $stmtColaEsp->execute();
-                if ($rowCola = $stmtColaEsp->get_result()->fetch_assoc()) {
+                $resColaEsp = null;
+                $rowCola = null;
+                try {
+                    $stmtColaEsp->bind_param("ii", $idSucursalActual, $idVehiculo);
+                    $stmtColaEsp->execute();
+                    $resColaEsp = $stmtColaEsp->get_result();
+                    $rowCola = $resColaEsp ? $resColaEsp->fetch_assoc() : null;
+                } finally {
+                    if ($resColaEsp instanceof mysqli_result) {
+                        $resColaEsp->free();
+                    }
+                    $stmtColaEsp->close();
+                }
+
+                if ($rowCola) {
                     $idColaEsp = (int)$rowCola['id_cola_inspeccion'];
                     $stmtUpdCola = $conexion->prepare(
                         "UPDATE cola_inspeccion
@@ -612,8 +683,12 @@ function guardar(mysqli $conexion, int $idSucursalFallback, int $usuarioCreacion
                              estado_cola = 'Completada'
                          WHERE id_cola_inspeccion = ?"
                     );
-                    $stmtUpdCola->bind_param("issi", $idInspeccion, $inicioStr, $finEstStr, $idColaEsp);
-                    $stmtUpdCola->execute();
+                    try {
+                        $stmtUpdCola->bind_param("issi", $idInspeccion, $inicioStr, $finEstStr, $idColaEsp);
+                        $stmtUpdCola->execute();
+                    } finally {
+                        $stmtUpdCola->close();
+                    }
 
                     if ($rowCola['id_cotizacion'] !== null) {
                         $ordGen = $colaService->materializarOrdenDesdeCotizacion(

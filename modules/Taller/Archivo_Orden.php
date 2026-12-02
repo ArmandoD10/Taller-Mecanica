@@ -40,17 +40,34 @@ switch ($action) {
         }
 
         $sql = "SELECT
-                    i.id_inspeccion, DATE_FORMAT(i.fecha_inspeccion, '%d/%m/%Y %h:%i %p') as fecha_inspeccion,
+                    i.id_inspeccion,
+                    i.id_vehiculo,
+                    DATE_FORMAT(i.fecha_inspeccion, '%d/%m/%Y %h:%i %p') as fecha_inspeccion,
                     v.placa, v.modelo, m.nombre as marca, col.nombre as color_nombre,
                     IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) as cliente_nombre,
-                    (SELECT COUNT(*) FROM inspeccion_detalle idet WHERE idet.id_inspeccion = i.id_inspeccion AND idet.estado = 'D') as hallazgos_criticos
+                    (SELECT COUNT(*) FROM inspeccion_detalle idet WHERE idet.id_inspeccion = i.id_inspeccion AND idet.estado = 'D') as hallazgos_criticos,
+                    (SELECT o2.id_orden
+                     FROM orden o2
+                     INNER JOIN inspeccion i2 ON i2.id_inspeccion = o2.id_inspeccion
+                     WHERE i2.id_vehiculo = i.id_vehiculo
+                       AND o2.estado = 'activo'
+                       AND COALESCE(
+                           (SELECT oe.id_estado
+                            FROM orden_estado oe
+                            WHERE oe.id_orden = o2.id_orden
+                            ORDER BY oe.sec_orden_estado DESC
+                            LIMIT 1),
+                           1
+                       ) <> 6
+                     ORDER BY o2.id_orden DESC
+                     LIMIT 1) as id_orden_activa
                 FROM inspeccion i
                 LEFT JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
                 LEFT JOIN cliente c ON v.id_cliente = c.id_cliente
                 LEFT JOIN persona p ON c.id_persona = p.id_persona
                 LEFT JOIN marca m ON v.id_marca = m.id_marca
                 LEFT JOIN color col ON v.id_color = col.id_color
-                LEFT JOIN orden o ON i.id_inspeccion = o.id_inspeccion
+                LEFT JOIN orden o ON i.id_inspeccion = o.id_inspeccion AND o.estado != 'eliminado'
                 WHERE (i.id_sucursal = ? OR i.id_sucursal IS NULL)
                   AND i.estado = 'activo'
                   AND i.estado_inspeccion = 'Completada'
@@ -78,9 +95,25 @@ switch ($action) {
         $id_ins = (int)($_GET['id'] ?? 0);
 
         $sql_info = "SELECT
+                        i.id_vehiculo,
                         v.placa, v.modelo, IFNULL(m.nombre, '') as marca,
                         IFNULL(col.nombre, 'No especificado') as color_nombre,
-                        IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) as cliente_nombre
+                        IF(p.tipo_persona = 'Juridica', p.nombre, CONCAT(p.nombre, ' ', IFNULL(p.apellido_p, ''))) as cliente_nombre,
+                        (SELECT o2.id_orden
+                         FROM orden o2
+                         INNER JOIN inspeccion i2 ON i2.id_inspeccion = o2.id_inspeccion
+                         WHERE i2.id_vehiculo = i.id_vehiculo
+                           AND o2.estado = 'activo'
+                           AND COALESCE(
+                               (SELECT oe.id_estado
+                                FROM orden_estado oe
+                                WHERE oe.id_orden = o2.id_orden
+                                ORDER BY oe.sec_orden_estado DESC
+                                LIMIT 1),
+                               1
+                           ) <> 6
+                         ORDER BY o2.id_orden DESC
+                         LIMIT 1) as id_orden_activa
                      FROM inspeccion i
                      JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
                      JOIN cliente c ON v.id_cliente = c.id_cliente
@@ -179,6 +212,61 @@ switch ($action) {
 
         $conexion->begin_transaction();
         try {
+            $idInspeccion = (int)($data['id_inspeccion'] ?? 0);
+            if ($idInspeccion <= 0) {
+                throw new Exception("Inspección inválida para abrir orden de servicio.");
+            }
+
+            $stmtInsLock = $conexion->prepare(
+                "SELECT i.id_inspeccion, i.id_vehiculo
+                 FROM inspeccion i
+                 WHERE i.id_inspeccion = ? AND i.estado = 'activo'
+                 LIMIT 1
+                 FOR UPDATE"
+            );
+            $resInsLock = null;
+            $insLock = null;
+            try {
+                $stmtInsLock->bind_param("i", $idInspeccion);
+                $stmtInsLock->execute();
+                $resInsLock = $stmtInsLock->get_result();
+                $insLock = $resInsLock ? $resInsLock->fetch_assoc() : null;
+            } finally {
+                if ($resInsLock instanceof mysqli_result) {
+                    $resInsLock->free();
+                }
+                $stmtInsLock->close();
+            }
+
+            if (!$insLock) {
+                throw new Exception("La inspección #$idInspeccion no existe o no está activa.");
+            }
+
+            $stmtOrdIns = $conexion->prepare(
+                "SELECT id_orden FROM orden WHERE id_inspeccion = ? AND estado != 'eliminado' LIMIT 1 FOR UPDATE"
+            );
+            $resOrdIns = null;
+            $ordInsEx = null;
+            try {
+                $stmtOrdIns->bind_param("i", $idInspeccion);
+                $stmtOrdIns->execute();
+                $resOrdIns = $stmtOrdIns->get_result();
+                $ordInsEx = $resOrdIns ? $resOrdIns->fetch_assoc() : null;
+            } finally {
+                if ($resOrdIns instanceof mysqli_result) {
+                    $resOrdIns->free();
+                }
+                $stmtOrdIns->close();
+            }
+
+            if ($ordInsEx) {
+                throw new Exception("La inspección #$idInspeccion ya tiene asociada la orden ORD-{$ordInsEx['id_orden']}.");
+            }
+
+            require_once("../../services/Taller/ColaInspeccionService.php");
+            $colaService = new ColaInspeccionService($conexion);
+            $colaService->validarSinOrdenActivaVehiculo((int)$insLock['id_vehiculo'], true);
+
             if (!empty($data['repuestos'])) {
                 $sql_check = "SELECT IFNULL(SUM(i.cantidad), 0) AS stock_disponible
                               FROM inventario i

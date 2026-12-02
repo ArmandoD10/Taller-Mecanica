@@ -20,9 +20,13 @@ class ColaInspeccionService
             if (!$res) {
                 return [];
             }
-            $rows = $res->fetch_all(MYSQLI_ASSOC);
-            $res->free();
-            return $rows;
+            try {
+                return $res->fetch_all(MYSQLI_ASSOC);
+            } finally {
+                if ($res instanceof mysqli_result) {
+                    $res->free();
+                }
+            }
         }
 
         $stmt = $this->db->prepare($sql);
@@ -38,6 +42,50 @@ class ColaInspeccionService
                 $res->free();
             }
             $stmt->close();
+        }
+    }
+
+    public function obtenerOrdenActivaVehiculo(int $idVehiculo, bool $forUpdate = false): ?array
+    {
+        if ($idVehiculo <= 0) {
+            return null;
+        }
+
+        $lock = $forUpdate ? ' FOR UPDATE' : '';
+        $sql = "SELECT o.id_orden,
+                       IFNULL(NULLIF(TRIM(v.placa), ''), CONCAT('#', v.sec_vehiculo)) AS placa
+                FROM orden o
+                INNER JOIN inspeccion i ON i.id_inspeccion = o.id_inspeccion
+                INNER JOIN vehiculo v ON v.sec_vehiculo = i.id_vehiculo
+                WHERE i.id_vehiculo = ?
+                  AND o.estado = 'activo'
+                  AND COALESCE(
+                      (SELECT oe.id_estado
+                       FROM orden_estado oe
+                       WHERE oe.id_orden = o.id_orden
+                       ORDER BY oe.sec_orden_estado DESC
+                       LIMIT 1),
+                      1
+                  ) <> 6
+                ORDER BY o.id_orden DESC
+                LIMIT 1" . $lock;
+
+        $row = $this->fetchOne($sql, "i", [$idVehiculo]);
+        if (!$row) {
+            return null;
+        }
+
+        return [
+            'id_orden' => (int)$row['id_orden'],
+            'placa' => $row['placa'],
+        ];
+    }
+
+    public function validarSinOrdenActivaVehiculo(int $idVehiculo, bool $forUpdate = false): void
+    {
+        $activa = $this->obtenerOrdenActivaVehiculo($idVehiculo, $forUpdate);
+        if ($activa !== null) {
+            throw new Exception("El vehículo [{$activa['placa']}] ya tiene la orden activa ORD-{$activa['id_orden']} en proceso.");
         }
     }
 
@@ -199,6 +247,8 @@ class ColaInspeccionService
                 throw new Exception("El vehículo indicado (#$idVehiculo) no existe o no está activo.");
             }
 
+            $this->validarSinOrdenActivaVehiculo($idVehiculo, true);
+
             $idCot = ($idCotizacion !== null && $idCotizacion > 0) ? $idCotizacion : null;
 
             $existente = $this->fetchOne(
@@ -329,6 +379,8 @@ class ColaInspeccionService
             $idVehiculo = (int)$turno['id_vehiculo'];
             $idCotizacion = $turno['id_cotizacion'] !== null ? (int)$turno['id_cotizacion'] : null;
             $tiempoEstMin = max(1, (int)$turno['tiempo_estimado_min']);
+
+            $this->validarSinOrdenActivaVehiculo($idVehiculo, true);
 
             $vehInfo = $this->fetchOne(
                 "SELECT IFNULL(v.kilometraje_actual, 0) AS km,
@@ -557,6 +609,11 @@ class ColaInspeccionService
         $cot = $this->fetchOne("SELECT * FROM cotizacion WHERE id_cotizacion = ? LIMIT 1", "i", [$idCotizacion]);
         if (!$cot) {
             return null;
+        }
+
+        $insVeh = $this->fetchOne("SELECT id_vehiculo FROM inspeccion WHERE id_inspeccion = ? LIMIT 1 FOR UPDATE", "i", [$idInspeccion]);
+        if ($insVeh && !empty($insVeh['id_vehiculo'])) {
+            $this->validarSinOrdenActivaVehiculo((int)$insVeh['id_vehiculo'], true);
         }
 
         $descOrd = "Orden desde Cotización COT-" . $idCotizacion;

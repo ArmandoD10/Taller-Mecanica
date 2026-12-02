@@ -16,9 +16,13 @@ class MotorAsignacionService
             if (!$res) {
                 return [];
             }
-            $rows = $res->fetch_all(MYSQLI_ASSOC);
-            $res->free();
-            return $rows;
+            try {
+                return $res->fetch_all(MYSQLI_ASSOC);
+            } finally {
+                if ($res instanceof mysqli_result) {
+                    $res->free();
+                }
+            }
         }
 
         $stmt = $this->db->prepare($sql);
@@ -397,56 +401,288 @@ class MotorAsignacionService
         ];
     }
 
-    public function buscarBahiasDisponiblesMecanica(
+    public function resolverDisponibilidadBahiaTarea(
         int $idSucursal,
-        ?int $idOrdenActual = null,
+        int $idOrden,
+        int $idVehiculo,
+        int $idTipoServicio,
+        int $tiempoEstimadoMin,
+        int $idTareaExcluir = 0,
         bool $forUpdate = false
     ): array {
-        $bahias = [];
         $lockClause = $forUpdate ? ' FOR UPDATE' : '';
 
-        if ($idOrdenActual !== null && $idOrdenActual > 0) {
-            $sqlPropia = "SELECT b.id_bahia, b.descripcion, b.estado_bahia
+        $rowsEspServ = $this->fetchAll(
+            "SELECT se.id_especialidad, esp.nombre
+             FROM servicio_especialidad se
+             INNER JOIN especialidad esp ON se.id_especialidad = esp.id_especialidad
+             WHERE se.id_tipo_servicio = ? AND esp.estado = 'activo'",
+            "i",
+            [$idTipoServicio]
+        );
+        $tieneEspecialidades = !empty($rowsEspServ);
+        $esMecanicaGeneral = false;
+        foreach ($rowsEspServ as $re) {
+            $norm = strtr(
+                mb_strtolower(trim((string)$re['nombre']), 'UTF-8'),
+                ['á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u']
+            );
+            if ((int)$re['id_especialidad'] === 1 || $norm === 'mecanica general') {
+                $esMecanicaGeneral = true;
+                break;
+            }
+        }
+        $priorizarExpress = ($esMecanicaGeneral && $tiempoEstimadoMin <= 45) ? 1 : 0;
+
+        $sqlBahiaVehiculo = "SELECT b.id_bahia, b.descripcion, b.estado_bahia, b.id_sucursal, b.estado
+                             FROM tarea t
+                             INNER JOIN orden_servicio os ON os.id_orden_servicio = t.id_orden_servicio
+                             INNER JOIN orden o ON o.id_orden = os.id_orden
+                             LEFT JOIN inspeccion i ON i.id_inspeccion = o.id_inspeccion
+                             INNER JOIN bahia b ON b.id_bahia = t.id_bahia
+                             WHERE t.estado = 'activo'
+                               AND t.id_bahia IS NOT NULL
+                               AND t.id_tarea != ?
+                               AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                               AND (
+                                   (? > 0 AND i.id_vehiculo = ?)
+                                   OR (? <= 0 AND o.id_orden = ?)
+                               )
+                             ORDER BY t.id_tarea ASC
+                             LIMIT 1" . $lockClause;
+        $bahiaVehiculo = $this->fetchOne(
+            $sqlBahiaVehiculo,
+            "iiiii",
+            [$idTareaExcluir, $idVehiculo, $idVehiculo, $idVehiculo, $idOrden]
+        );
+
+        if ($bahiaVehiculo !== null) {
+            $idBahiaActual = (int)$bahiaVehiculo['id_bahia'];
+            if ($forUpdate) {
+                $bahiaLockRow = $this->fetchOne(
+                    "SELECT id_bahia, descripcion, estado_bahia, id_sucursal, estado
+                     FROM bahia
+                     WHERE id_bahia = ?
+                     LIMIT 1
+                     FOR UPDATE",
+                    "i",
+                    [$idBahiaActual]
+                );
+                if ($bahiaLockRow) {
+                    $bahiaVehiculo = $bahiaLockRow;
+                }
+            }
+
+            $bahiaOperativa = ((int)$bahiaVehiculo['id_sucursal'] === $idSucursal)
+                && ($bahiaVehiculo['estado'] === 'activo')
+                && ($bahiaVehiculo['estado_bahia'] !== 'Mantenimiento');
+
+            $otroVehEnBahia = $this->fetchOne(
+                "SELECT 1
+                 FROM tarea t2
+                 INNER JOIN orden_servicio os2 ON os2.id_orden_servicio = t2.id_orden_servicio
+                 INNER JOIN orden o2 ON o2.id_orden = os2.id_orden
+                 LEFT JOIN inspeccion i2 ON i2.id_inspeccion = o2.id_inspeccion
+                 WHERE t2.estado = 'activo'
+                   AND t2.id_tarea != ?
+                   AND t2.id_bahia = ?
+                   AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                   AND (
+                       (? > 0 AND (i2.id_vehiculo IS NULL OR i2.id_vehiculo != ?))
+                       OR (? <= 0 AND o2.id_orden != ?)
+                   )
+                 LIMIT 1" . $lockClause,
+                "iiiiii",
+                [$idTareaExcluir, $idBahiaActual, $idVehiculo, $idVehiculo, $idVehiculo, $idOrden]
+            );
+
+            $prioCompatible = null;
+            if ($tieneEspecialidades) {
+                $rowComp = $this->fetchOne(
+                    "SELECT MIN(be.prioridad_uso) AS prioridad_uso
+                     FROM bahia_especialidad be
+                     INNER JOIN servicio_especialidad se ON se.id_especialidad = be.id_especialidad
+                     WHERE be.id_bahia = ?
+                       AND be.estado = 'activo'
+                       AND se.id_tipo_servicio = ?",
+                    "ii",
+                    [$idBahiaActual, $idTipoServicio]
+                );
+                if ($rowComp && $rowComp['prioridad_uso'] !== null) {
+                    $prioCompatible = (int)$rowComp['prioridad_uso'];
+                }
+            } else {
+                $prioCompatible = 1;
+            }
+
+            if ($bahiaOperativa && $otroVehEnBahia === null && $prioCompatible !== null) {
+                return [
+                    'bahias' => [[
+                        'id_bahia' => $idBahiaActual,
+                        'descripcion' => $bahiaVehiculo['descripcion'],
+                        'estado_bahia' => $bahiaVehiculo['estado_bahia'],
+                        'prioridad_uso' => $prioCompatible,
+                        'tipo_compatibilidad' => $prioCompatible === 1 ? 'Dedicada' : 'Compatible',
+                        'reutilizada' => true,
+                    ]],
+                    'motivo_espera' => null,
+                    'motivo_bloqueo' => null,
+                    'bahia_actual_vehiculo' => $idBahiaActual,
+                ];
+            }
+
+            return [
+                'bahias' => [],
+                'motivo_espera' => 'Vehiculo en Otra Bahia',
+                'motivo_bloqueo' => "El vehículo ya ocupa {$bahiaVehiculo['descripcion']} y este servicio requiere una bahía diferente.",
+                'bahia_actual_vehiculo' => $idBahiaActual,
+            ];
+        }
+
+        if ($tieneEspecialidades) {
+            $sqlLibres = "SELECT b.id_bahia,
+                                 b.descripcion,
+                                 b.estado_bahia,
+                                 (SELECT MIN(be.prioridad_uso)
+                                  FROM bahia_especialidad be
+                                  INNER JOIN servicio_especialidad se ON se.id_especialidad = be.id_especialidad
+                                  WHERE be.id_bahia = b.id_bahia
+                                    AND be.estado = 'activo'
+                                    AND se.id_tipo_servicio = ?) AS prioridad_uso
                           FROM bahia b
                           INNER JOIN departamento d ON b.id_departamento = d.id_departamento
                           WHERE b.id_sucursal = ?
                             AND b.estado = 'activo'
-                            AND b.estado_bahia != 'Mantenimiento'
+                            AND b.estado_bahia = 'Disponible'
                             AND d.nombre = 'Mecánica'
                             AND d.estado = 'activo'
                             AND EXISTS (
                                 SELECT 1
-                                FROM tarea t0
-                                INNER JOIN orden_servicio os0 ON t0.id_orden_servicio = os0.id_orden_servicio
-                                WHERE t0.id_bahia = b.id_bahia
-                                  AND os0.id_orden = ?
-                                  AND os0.estado = 'activo'
-                                  AND t0.estado = 'activo'
-                                  AND t0.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                                FROM bahia_especialidad be2
+                                INNER JOIN servicio_especialidad se2 ON se2.id_especialidad = be2.id_especialidad
+                                WHERE be2.id_bahia = b.id_bahia
+                                  AND be2.estado = 'activo'
+                                  AND se2.id_tipo_servicio = ?
                             )
                             AND NOT EXISTS (
                                 SELECT 1
-                                FROM tarea t2
-                                INNER JOIN orden_servicio os2 ON t2.id_orden_servicio = os2.id_orden_servicio
-                                WHERE t2.id_bahia = b.id_bahia
-                                  AND os2.id_orden != ?
-                                  AND t2.estado = 'activo'
-                                  AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                                FROM tarea t
+                                INNER JOIN orden_servicio os ON os.id_orden_servicio = t.id_orden_servicio
+                                INNER JOIN orden o ON o.id_orden = os.id_orden
+                                LEFT JOIN inspeccion i ON i.id_inspeccion = o.id_inspeccion
+                                WHERE t.id_bahia = b.id_bahia
+                                  AND t.estado = 'activo'
+                                  AND t.id_tarea != ?
+                                  AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                                  AND (
+                                      (? > 0 AND (i.id_vehiculo IS NULL OR i.id_vehiculo != ?))
+                                      OR (? <= 0 AND o.id_orden != ?)
+                                  )
                             )
-                          ORDER BY b.id_bahia ASC
-                          LIMIT 1" . $lockClause;
-            $propia = $this->fetchOne($sqlPropia, "iii", [$idSucursal, $idOrdenActual, $idOrdenActual]);
-            if ($propia) {
-                $idB = (int)$propia['id_bahia'];
-                $bahias[$idB] = [
-                    'id_bahia' => $idB,
-                    'descripcion' => $propia['descripcion'],
-                    'estado_bahia' => $propia['estado_bahia'],
-                    'reutilizada' => true,
-                ];
-            }
+                          ORDER BY
+                              CASE WHEN ? = 1 AND (b.descripcion LIKE '%M6%' OR b.descripcion LIKE '%Express%') THEN 0 ELSE 1 END ASC,
+                              prioridad_uso ASC,
+                              b.id_bahia ASC" . $lockClause;
+            $rowsLibres = $this->fetchAll(
+                $sqlLibres,
+                "iiiiiiiii",
+                [
+                    $idTipoServicio,
+                    $idSucursal,
+                    $idTipoServicio,
+                    $idTareaExcluir,
+                    $idVehiculo,
+                    $idVehiculo,
+                    $idVehiculo,
+                    $idOrden,
+                    $priorizarExpress,
+                ]
+            );
+        } else {
+            $sqlLibres = "SELECT b.id_bahia, b.descripcion, b.estado_bahia, 1 AS prioridad_uso
+                          FROM bahia b
+                          INNER JOIN departamento d ON b.id_departamento = d.id_departamento
+                          WHERE b.id_sucursal = ?
+                            AND b.estado = 'activo'
+                            AND b.estado_bahia = 'Disponible'
+                            AND d.nombre = 'Mecánica'
+                            AND d.estado = 'activo'
+                            AND NOT EXISTS (
+                                SELECT 1
+                                FROM tarea t
+                                INNER JOIN orden_servicio os ON os.id_orden_servicio = t.id_orden_servicio
+                                INNER JOIN orden o ON o.id_orden = os.id_orden
+                                LEFT JOIN inspeccion i ON i.id_inspeccion = o.id_inspeccion
+                                WHERE t.id_bahia = b.id_bahia
+                                  AND t.estado = 'activo'
+                                  AND t.id_tarea != ?
+                                  AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                                  AND (
+                                      (? > 0 AND (i.id_vehiculo IS NULL OR i.id_vehiculo != ?))
+                                      OR (? <= 0 AND o.id_orden != ?)
+                                  )
+                            )
+                          ORDER BY b.id_bahia ASC" . $lockClause;
+            $rowsLibres = $this->fetchAll(
+                $sqlLibres,
+                "iiiiii",
+                [$idSucursal, $idTareaExcluir, $idVehiculo, $idVehiculo, $idVehiculo, $idOrden]
+            );
         }
 
+        $bahias = [];
+        foreach ($rowsLibres as $row) {
+            $prio = (int)($row['prioridad_uso'] ?? 1);
+            $bahias[] = [
+                'id_bahia' => (int)$row['id_bahia'],
+                'descripcion' => $row['descripcion'],
+                'estado_bahia' => $row['estado_bahia'],
+                'prioridad_uso' => $prio,
+                'tipo_compatibilidad' => $prio === 1 ? 'Dedicada' : 'Compatible',
+                'reutilizada' => false,
+            ];
+        }
+
+        if (empty($bahias)) {
+            return [
+                'bahias' => [],
+                'motivo_espera' => 'Sin Bahia Mecanica',
+                'motivo_bloqueo' => 'No hay bahías compatibles libres para este servicio en la sucursal.',
+                'bahia_actual_vehiculo' => null,
+            ];
+        }
+
+        return [
+            'bahias' => $bahias,
+            'motivo_espera' => null,
+            'motivo_bloqueo' => null,
+            'bahia_actual_vehiculo' => null,
+        ];
+    }
+
+    public function buscarBahiasDisponiblesMecanica(
+        int $idSucursal,
+        ?int $idOrdenActual = null,
+        bool $forUpdate = false,
+        int $idTipoServicio = 0,
+        int $tiempoEstimadoMin = 30,
+        int $idVehiculo = 0,
+        int $idTareaExcluir = 0
+    ): array {
+        if ($idTipoServicio > 0 && $idOrdenActual !== null && $idOrdenActual > 0) {
+            $res = $this->resolverDisponibilidadBahiaTarea(
+                $idSucursal,
+                $idOrdenActual,
+                $idVehiculo,
+                $idTipoServicio,
+                $tiempoEstimadoMin,
+                $idTareaExcluir,
+                $forUpdate
+            );
+            return $res['bahias'];
+        }
+
+        $lockClause = $forUpdate ? ' FOR UPDATE' : '';
         $sqlLibres = "SELECT b.id_bahia, b.descripcion, b.estado_bahia
                       FROM bahia b
                       INNER JOIN departamento d ON b.id_departamento = d.id_departamento
@@ -464,19 +700,18 @@ class MotorAsignacionService
                         )
                       ORDER BY b.id_bahia ASC" . $lockClause;
         $rowsLibres = $this->fetchAll($sqlLibres, "i", [$idSucursal]);
+        $bahias = [];
         foreach ($rowsLibres as $row) {
-            $idB = (int)$row['id_bahia'];
-            if (!isset($bahias[$idB])) {
-                $bahias[$idB] = [
-                    'id_bahia' => $idB,
-                    'descripcion' => $row['descripcion'],
-                    'estado_bahia' => $row['estado_bahia'],
-                    'reutilizada' => false,
-                ];
-            }
+            $bahias[] = [
+                'id_bahia' => (int)$row['id_bahia'],
+                'descripcion' => $row['descripcion'],
+                'estado_bahia' => $row['estado_bahia'],
+                'prioridad_uso' => 1,
+                'tipo_compatibilidad' => 'Compatible',
+                'reutilizada' => false,
+            ];
         }
-
-        return array_values($bahias);
+        return $bahias;
     }
 
     public function evaluarCandidatos(
@@ -488,7 +723,17 @@ class MotorAsignacionService
         $regla = $this->obtenerReglaActiva();
         $ctx = $this->obtenerContextoServicioOrden($idOrden, $idTipoServicio);
         $config = $this->obtenerConfiguracionTaller($ctx['id_sucursal']);
-        $bahias = $this->buscarBahiasDisponiblesMecanica($ctx['id_sucursal'], $idOrden);
+        $excluirId = $idTareaExcluir ?? 0;
+        $dispBahia = $this->resolverDisponibilidadBahiaTarea(
+            $ctx['id_sucursal'],
+            $idOrden,
+            $ctx['id_vehiculo'],
+            $idTipoServicio,
+            $ctx['minutos_estimados'],
+            $excluirId,
+            false
+        );
+        $bahias = $dispBahia['bahias'];
         $mapaExcluidos = array_fill_keys(array_map('intval', $empleadosExcluidos), true);
 
         $sqlBase = "SELECT e.id_empleado,
@@ -516,7 +761,6 @@ class MotorAsignacionService
 
         $candidatos = [];
         $descartados = [];
-        $excluirId = $idTareaExcluir ?? 0;
 
         if ($excluirId > 0) {
             $rowsRech = $this->fetchAll(
@@ -615,8 +859,8 @@ class MotorAsignacionService
         $motivoBloqueo = null;
         $motivoEsperaCola = null;
         if (!$hayBahia) {
-            $motivoBloqueo = "No hay bahías disponibles del departamento Mecánica en esta sucursal.";
-            $motivoEsperaCola = 'Sin Bahia Mecanica';
+            $motivoBloqueo = $dispBahia['motivo_bloqueo'] ?? "No hay bahías compatibles disponibles para este servicio en la sucursal.";
+            $motivoEsperaCola = $dispBahia['motivo_espera'] ?? 'Sin Bahia Mecanica';
         } elseif (!$cumpleCupo) {
             if ($ctx['tiene_obligatoria'] && $descartadosPorEspecialidad > 0 && $descartadosPorDisponibilidad === 0) {
                 $motivoEsperaCola = 'Sin Especialista';
@@ -1440,7 +1684,16 @@ class MotorAsignacionService
             $config = $eval['configuracion'];
             $ctx = $eval['contexto'];
 
-            $bahiasBloqueadas = $this->buscarBahiasDisponiblesMecanica($ctx['id_sucursal'], $idOrden, true);
+            $dispBahiaLock = $this->resolverDisponibilidadBahiaTarea(
+                $ctx['id_sucursal'],
+                $idOrden,
+                $ctx['id_vehiculo'],
+                $idTipoServicio,
+                $ctx['minutos_estimados'],
+                $idTareaEnCola ?? 0,
+                true
+            );
+            $bahiasBloqueadas = $dispBahiaLock['bahias'];
             $bahiaElegida = null;
             if ($idBahiaForzada !== null) {
                 foreach ($bahiasBloqueadas as $b) {
@@ -1453,7 +1706,82 @@ class MotorAsignacionService
                 $bahiaElegida = $bahiasBloqueadas[0] ?? null;
             }
 
+            if ($bahiaElegida !== null) {
+                $idBahiaCheck = (int)$bahiaElegida['id_bahia'];
+                $bahiaRowLock = $this->fetchOne(
+                    "SELECT id_bahia, estado_bahia
+                     FROM bahia
+                     WHERE id_bahia = ?
+                       AND id_sucursal = ?
+                       AND estado = 'activo'
+                       AND estado_bahia != 'Mantenimiento'
+                     LIMIT 1
+                     FOR UPDATE",
+                    "ii",
+                    [$idBahiaCheck, $ctx['id_sucursal']]
+                );
+                $otroVehiculoOcupa = $this->fetchOne(
+                    "SELECT 1
+                     FROM tarea t2
+                     INNER JOIN orden_servicio os2 ON os2.id_orden_servicio = t2.id_orden_servicio
+                     INNER JOIN orden o2 ON o2.id_orden = os2.id_orden
+                     LEFT JOIN inspeccion i2 ON i2.id_inspeccion = o2.id_inspeccion
+                     WHERE t2.estado = 'activo'
+                       AND t2.id_tarea != ?
+                       AND t2.id_bahia = ?
+                       AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                       AND (
+                           (? > 0 AND (i2.id_vehiculo IS NULL OR i2.id_vehiculo != ?))
+                           OR (? <= 0 AND o2.id_orden != ?)
+                       )
+                     LIMIT 1
+                     FOR UPDATE",
+                    "iiiiii",
+                    [$idTareaEnCola ?? 0, $idBahiaCheck, $ctx['id_vehiculo'], $ctx['id_vehiculo'], $ctx['id_vehiculo'], $idOrden]
+                );
+                $mismoVehEnOtraBahia = $ctx['id_vehiculo'] > 0
+                    ? $this->fetchOne(
+                        "SELECT 1
+                         FROM tarea t3
+                         INNER JOIN orden_servicio os3 ON os3.id_orden_servicio = t3.id_orden_servicio
+                         INNER JOIN orden o3 ON o3.id_orden = os3.id_orden
+                         INNER JOIN inspeccion i3 ON i3.id_inspeccion = o3.id_inspeccion
+                         WHERE t3.estado = 'activo'
+                           AND t3.id_tarea != ?
+                           AND i3.id_vehiculo = ?
+                           AND t3.id_bahia IS NOT NULL
+                           AND t3.id_bahia != ?
+                           AND t3.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+                         LIMIT 1
+                         FOR UPDATE",
+                        "iii",
+                        [$idTareaEnCola ?? 0, $ctx['id_vehiculo'], $idBahiaCheck]
+                    )
+                    : null;
+
+                if (!$bahiaRowLock || $otroVehiculoOcupa !== null || $mismoVehEnOtraBahia !== null) {
+                    $bahiaElegida = null;
+                    if ($mismoVehEnOtraBahia !== null) {
+                        $dispBahiaLock['motivo_espera'] = 'Vehiculo en Otra Bahia';
+                        $dispBahiaLock['motivo_bloqueo'] = 'El vehículo ya ocupa otra bahía activa y debe liberarla antes de usar una bahía distinta.';
+                    } else {
+                        $dispBahiaLock['motivo_espera'] = 'Sin Bahia Mecanica';
+                        $dispBahiaLock['motivo_bloqueo'] = 'La bahía compatible fue ocupada concurrentemente por otro vehículo.';
+                    }
+                }
+            }
+
             $seleccionados = array_values(array_filter($eval['candidatos'], fn(array $c): bool => !empty($c['seleccionado'])));
+            if (empty($seleccionados) && $bahiaElegida !== null && !empty($eval['candidatos'])) {
+                $cantReq = $ctx['cantidad_mecanicos'];
+                $cumpleCupoLocal = $ctx['es_indivisible']
+                    ? (count($eval['candidatos']) >= $cantReq)
+                    : (count($eval['candidatos']) >= 1);
+                if ($cumpleCupoLocal) {
+                    $seleccionados = array_slice($eval['candidatos'], 0, min($cantReq, count($eval['candidatos'])));
+                }
+            }
+
             if (!empty($seleccionados) && $bahiaElegida !== null) {
                 if (!$this->bloquearYValidarTecnicosSeleccionados($seleccionados, $idTareaEnCola ?? 0)) {
                     $eval = $this->evaluarCandidatos($idOrden, $idTipoServicio, $idTareaEnCola, $empleadosExcluidos);
@@ -1464,13 +1792,18 @@ class MotorAsignacionService
                 }
             }
 
-            if (!$eval['elegible_asignar'] || !$bahiaElegida || empty($seleccionados)) {
-                $motivoEspera = !$bahiaElegida
-                    ? 'Sin Bahia Mecanica'
-                    : ($eval['motivo_espera_cola'] ?: 'Sin Mecanico Disponible');
-                $motivo = !$bahiaElegida && $idBahiaForzada !== null
-                    ? 'La bahía seleccionada no pertenece a Mecánica o no está disponible.'
-                    : ($eval['motivo_bloqueo'] ?? 'Sin recursos disponibles.');
+            if (!$bahiaElegida || empty($seleccionados)) {
+                if (!$bahiaElegida) {
+                    $motivoEspera = $dispBahiaLock['motivo_espera'] ?: 'Sin Bahia Mecanica';
+                    $motivo = ($idBahiaForzada !== null && !empty($bahiasBloqueadas))
+                        ? 'La bahía seleccionada no es compatible con la especialidad del servicio o no está disponible para este vehículo.'
+                        : ($dispBahiaLock['motivo_bloqueo'] ?: ($eval['motivo_bloqueo'] ?? 'Sin bahía compatible disponible.'));
+                } else {
+                    $motivoEspera = ($eval['motivo_espera_cola'] && $eval['motivo_espera_cola'] !== 'Sin Bahia Mecanica' && $eval['motivo_espera_cola'] !== 'Vehiculo en Otra Bahia')
+                        ? $eval['motivo_espera_cola']
+                        : 'Sin Mecanico Disponible';
+                    $motivo = $eval['motivo_bloqueo'] ?? 'Sin mecánicos disponibles.';
+                }
 
                 if ($encolarSiNoDisponible) {
                     $idTareaCola = $this->registrarEnCola(
@@ -1509,14 +1842,6 @@ class MotorAsignacionService
             }
 
             $idBahia = (int)$bahiaElegida['id_bahia'];
-            $bahiaLock = $this->fetchOne(
-                "SELECT id_bahia FROM bahia WHERE id_bahia = ? AND estado = 'activo' FOR UPDATE",
-                "i",
-                [$idBahia]
-            );
-            if (!$bahiaLock) {
-                throw new Exception("La bahía #$idBahia dejó de estar disponible.");
-            }
 
             $puntajePromedio = round(
                 array_sum(array_column($seleccionados, 'puntaje_calculado')) / count($seleccionados),
@@ -1744,30 +2069,6 @@ class MotorAsignacionService
             $procesados = [];
 
             foreach ($enColaRows as $item) {
-                $key = $item['id_orden'] . ':' . $item['id_tipo_servicio'];
-                $procesados[$key] = true;
-                $res = $this->asignarServicioAutomatico(
-                    (int)$item['id_orden'],
-                    (int)$item['id_tipo_servicio'],
-                    $idUsuario,
-                    [
-                        'prioridad' => $item['prioridad'] ?: 'Normal',
-                        'encolar_si_no_disponible' => true,
-                    ],
-                    false
-                );
-                if (!empty($res['asignado'])) {
-                    $this->asegurarEstadoEnReparacion((int)$item['id_orden'], $idUsuario);
-                    $asignados[] = $res;
-                }
-            }
-
-            $pendientes = $this->listarServiciosPendientesAuto($idSucursal);
-            foreach ($pendientes as $item) {
-                $key = $item['id_orden'] . ':' . $item['id_tipo_servicio'];
-                if (isset($procesados[$key])) {
-                    continue;
-                }
                 $res = $this->asignarServicioAutomatico(
                     (int)$item['id_orden'],
                     (int)$item['id_tipo_servicio'],
@@ -2365,9 +2666,10 @@ class MotorAsignacionService
         }
 
         try {
-            $sqlInfo = "SELECT t.id_tarea, t.id_bahia, t.estado_tarea, os.id_orden
+            $sqlInfo = "SELECT t.id_tarea, t.id_bahia, t.estado_tarea, os.id_orden, o.id_sucursal
                         FROM tarea t
                         INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                        INNER JOIN orden o ON os.id_orden = o.id_orden
                         WHERE t.id_tarea = ? AND t.estado = 'activo'
                         LIMIT 1
                         FOR UPDATE";
@@ -2523,7 +2825,7 @@ class MotorAsignacionService
             );
             $pendS = (int)($rowPendS['pend'] ?? 0);
 
-            if (($forzarCalidad && $activosOrden === 0) || ($pendS === 0 && $compS >= $totalS && $totalS > 0)) {
+            if (($forzarCalidad && $pendS === 0) || ($pendS === 0 && $compS >= $totalS && $totalS > 0)) {
                 $rowMS = $this->fetchOne(
                     "SELECT IFNULL(SUM(precio_estimado * IFNULL(cantidad, 1)), 0) AS t FROM orden_servicio WHERE id_orden = ? AND estado = 'activo'",
                     "i",
@@ -2551,8 +2853,11 @@ class MotorAsignacionService
                 }
             }
 
+            $idSucursalEfectiva = !empty($info['id_sucursal']) ? (int)$info['id_sucursal'] : $idSucursal;
             $reanudacionesUrgentes = $this->obtenerReanudacionesPendientesEmpleados($idsEmpleados);
-            $colaAsignada = $this->procesarColaSucursal($idSucursal, $idUsuario, false);
+            $colaAsignada = $idSucursalEfectiva > 0
+                ? $this->procesarColaSucursal($idSucursalEfectiva, $idUsuario, false)
+                : [];
 
             if ($transaccionPropia) {
                 $this->db->commit();
@@ -2656,8 +2961,9 @@ class MotorAsignacionService
                 [$idTarea]
             );
 
+            $bahiaLiberada = false;
             if ($idBahiaAnterior > 0) {
-                $this->liberarBahiaSiSinTareasActivas($idBahiaAnterior);
+                $bahiaLiberada = $this->liberarBahiaSiSinTareasActivas($idBahiaAnterior);
             }
 
             $resReasig = $this->asignarServicioAutomatico(
@@ -2671,6 +2977,10 @@ class MotorAsignacionService
                 ],
                 false
             );
+
+            if ($bahiaLiberada && empty($resReasig['asignado']) && !empty($info['id_sucursal'])) {
+                $this->procesarColaSucursal((int)$info['id_sucursal'], $idUsuario, false);
+            }
 
             if ($transaccionPropia) {
                 $this->db->commit();
@@ -2848,11 +3158,123 @@ class MotorAsignacionService
         ];
     }
 
-    public function liberarBahiaSiSinTareasActivas(int $idBahia): void
+    public function cancelarTarea(
+        int $idTarea,
+        int $idUsuario,
+        ?int $idSucursalFallback = null,
+        bool $transaccionPropia = true
+    ): array {
+        if ($idTarea <= 0) {
+            throw new Exception("Tarea inválida.");
+        }
+
+        if ($transaccionPropia) {
+            $this->db->begin_transaction();
+        }
+
+        try {
+            $info = $this->fetchOne(
+                "SELECT t.id_tarea, t.id_bahia, t.estado_tarea, os.id_orden, o.id_sucursal
+                 FROM tarea t
+                 INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+                 INNER JOIN orden o ON os.id_orden = o.id_orden
+                 WHERE t.id_tarea = ?
+                 LIMIT 1
+                 FOR UPDATE",
+                "i",
+                [$idTarea]
+            );
+            if (!$info) {
+                throw new Exception("La tarea indicada no existe.");
+            }
+
+            $idBahia = !empty($info['id_bahia']) ? (int)$info['id_bahia'] : 0;
+            $idSucursalEfectiva = !empty($info['id_sucursal'])
+                ? (int)$info['id_sucursal']
+                : (int)($idSucursalFallback ?? 0);
+
+            $ahora = new DateTime();
+            $ahoraStr = $ahora->format('Y-m-d H:i:s');
+            $horarioDepto = $this->obtenerHorarioDepartamento('Mecánica');
+            $tramosAbiertos = $this->fetchAll(
+                "SELECT id_tiempo, hora_inicio
+                 FROM registro_tiempos
+                 WHERE id_tarea = ? AND estado = 'activo' AND hora_fin IS NULL
+                 FOR UPDATE",
+                "i",
+                [$idTarea]
+            );
+            if (!empty($tramosAbiertos)) {
+                $stmtUpdRT = $this->db->prepare(
+                    "UPDATE registro_tiempos SET hora_fin = ?, minutos_efectivos = ? WHERE id_tiempo = ?"
+                );
+                try {
+                    foreach ($tramosAbiertos as $tramo) {
+                        $minEf = $tramo['hora_inicio']
+                            ? $this->calcularMinutosLaborables(new DateTime($tramo['hora_inicio']), $ahora, $horarioDepto)
+                            : 0;
+                        $idTiempo = (int)$tramo['id_tiempo'];
+                        $stmtUpdRT->bind_param("sii", $ahoraStr, $minEf, $idTiempo);
+                        $stmtUpdRT->execute();
+                    }
+                } finally {
+                    $stmtUpdRT->close();
+                }
+            }
+
+            $this->executeStatement(
+                "UPDATE tarea SET estado = 'eliminado', estado_tarea = 'Cancelado', id_bahia = NULL WHERE id_tarea = ?",
+                "i",
+                [$idTarea]
+            );
+            $this->executeStatement(
+                "UPDATE tarea_mecanico SET estado = 'inactivo' WHERE id_tarea = ? AND estado = 'activo'",
+                "i",
+                [$idTarea]
+            );
+            $this->executeStatement(
+                "UPDATE cola_trabajo SET estado_cola = 'Cancelada' WHERE id_tarea = ? AND estado_cola = 'Esperando'",
+                "i",
+                [$idTarea]
+            );
+
+            $bahiaLiberada = false;
+            if ($idBahia > 0) {
+                $bahiaLiberada = $this->liberarBahiaSiSinTareasActivas($idBahia);
+            }
+
+            $colaAsignada = $idSucursalEfectiva > 0
+                ? $this->procesarColaSucursal($idSucursalEfectiva, $idUsuario, false)
+                : [];
+
+            if ($transaccionPropia) {
+                $this->db->commit();
+            }
+
+            return [
+                'id_tarea' => $idTarea,
+                'id_bahia' => $idBahia,
+                'bahia_liberada' => $bahiaLiberada,
+                'cola_asignada' => $colaAsignada,
+            ];
+        } catch (Throwable $e) {
+            if ($transaccionPropia) {
+                $this->db->rollback();
+            }
+            throw $e;
+        }
+    }
+
+    public function liberarBahiaSiSinTareasActivas(int $idBahia): bool
     {
         if ($idBahia <= 0) {
-            return;
+            return false;
         }
+        $this->fetchOne(
+            "SELECT id_bahia FROM bahia WHERE id_bahia = ? LIMIT 1 FOR UPDATE",
+            "i",
+            [$idBahia]
+        );
         $row = $this->fetchOne(
             "SELECT COUNT(*) AS act
              FROM tarea
@@ -2870,7 +3292,15 @@ class MotorAsignacionService
                 "i",
                 [$idBahia]
             );
+            return true;
         }
+
+        $this->executeStatement(
+            "UPDATE bahia SET estado_bahia = 'Ocupada' WHERE id_bahia = ? AND estado_bahia != 'Mantenimiento'",
+            "i",
+            [$idBahia]
+        );
+        return false;
     }
 
     private function recalcularTiempoRealTarea(int $idTarea): int
@@ -2978,6 +3408,7 @@ class MotorAsignacionService
             'Sin Mecanico Disponible',
             'Sin Especialista',
             'Sin Bahia Mecanica',
+            'Vehiculo en Otra Bahia',
             'Espera Repuesto',
             'Espera Servicio Externo',
         ];

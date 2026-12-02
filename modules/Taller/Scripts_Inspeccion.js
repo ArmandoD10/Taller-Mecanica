@@ -1,5 +1,6 @@
 let clientesCache = [];
 let vehiculosClienteCache = [];
+let vehiculosColaCache = [];
 let catalogoTrabajos = [];
 let trabajosAgregados = [];
 let asesoresCache = [];
@@ -392,12 +393,15 @@ function abrirModalLlegadaCola() {
     const selVeh = document.getElementById("id_vehiculo_cola");
     const txtCot = document.getElementById("id_cotizacion_cola");
     const listaCli = document.getElementById("lista_clientes_cola");
+    const badgesCola = document.getElementById("badges_vehiculos_activos_cola");
 
     if (txtCli) txtCli.value = "";
     if (idCli) idCli.value = "";
     if (txtCot) txtCot.value = "";
     if (listaCli) listaCli.classList.add("d-none");
     if (selVeh) selVeh.innerHTML = '<option value="">Seleccione un cliente primero...</option>';
+    if (badgesCola) badgesCola.innerHTML = "";
+    vehiculosColaCache = [];
 
     if (modalLlegadaColaInstancia) {
         modalLlegadaColaInstancia.show();
@@ -411,7 +415,14 @@ function confirmarLlegadaCola() {
     const idCotizacion = txtCot && txtCot.value.trim() !== "" ? txtCot.value.trim() : "";
 
     if (!idVehiculo) {
-        Swal.fire("Vehículo Requerido", "Seleccione primero el cliente y el vehículo que acaba de llegar al taller.", "warning");
+        Swal.fire("Vehículo Requerido", "Seleccione primero el cliente y un vehículo disponible que acaba de llegar al taller.", "warning");
+        return;
+    }
+
+    const vehSel = vehiculosColaCache.find(v => String(v.id_vehiculo) === String(idVehiculo));
+    if (vehSel && Number(vehSel.id_orden_activa || 0) > 0) {
+        const placaTxt = vehSel.placa || `#${vehSel.id_vehiculo}`;
+        Swal.fire("Orden Activa", `El vehículo [${placaTxt}] ya tiene la orden activa ORD-${vehSel.id_orden_activa} en proceso.`, "warning");
         return;
     }
 
@@ -841,23 +852,51 @@ function configurarAutocompleteCliente(idInputTexto, idListaUl, idInputHidden, c
 
 function cargarVehiculosCliente(idCliente, idSelectDestino = "id_vehiculo", guardarEnCacheHoja = true) {
     const selVehiculo = document.getElementById(idSelectDestino);
+    const idContenedorBadges = guardarEnCacheHoja ? "badges_vehiculos_activos_hoja" : "badges_vehiculos_activos_cola";
+    const contBadges = document.getElementById(idContenedorBadges);
     if (!selVehiculo) return;
     selVehiculo.innerHTML = '<option value="">Cargando vehículos...</option>';
+    if (contBadges) contBadges.innerHTML = "";
 
     fetch(`${API_INSPECCION}?action=cargar_vehiculos_cliente&id_cliente=${encodeURIComponent(idCliente)}`)
         .then(res => res.json())
         .then(data => {
             selVehiculo.innerHTML = "";
+            if (contBadges) contBadges.innerHTML = "";
+
             if (data.success && Array.isArray(data.data) && data.data.length > 0) {
                 if (guardarEnCacheHoja) {
                     vehiculosClienteCache = data.data;
+                } else {
+                    vehiculosColaCache = data.data;
                 }
-                selVehiculo.innerHTML = '<option value="">Seleccione un vehículo...</option>';
+
+                const disponibles = data.data.filter(v => !(Number(v.id_orden_activa || 0) > 0));
+                selVehiculo.innerHTML = disponibles.length > 0
+                    ? '<option value="">Seleccione un vehículo...</option>'
+                    : '<option value="">Sin vehículos disponibles (poseen orden activa)...</option>';
+
+                let htmlBadges = "";
                 data.data.forEach(v => {
                     const placa = v.placa ? v.placa : "Sin Placa";
-                    selVehiculo.innerHTML += `<option value="${v.id_vehiculo}">${escaparHtml(placa)} - ${escaparHtml(v.marca || "")} ${escaparHtml(v.modelo || "")}</option>`;
+                    const idOrdAct = Number(v.id_orden_activa || 0);
+                    if (idOrdAct > 0) {
+                        selVehiculo.innerHTML += `<option value="${v.id_vehiculo}" disabled>${escaparHtml(placa)} - ${escaparHtml(v.marca || "")} ${escaparHtml(v.modelo || "")} — [Orden activa ORD-${idOrdAct}]</option>`;
+                        htmlBadges += `<span class="badge bg-warning text-dark border border-warning"><i class="fas fa-lock me-1"></i>${escaparHtml(placa)}: Orden activa ORD-${idOrdAct}</span>`;
+                    } else {
+                        selVehiculo.innerHTML += `<option value="${v.id_vehiculo}">${escaparHtml(placa)} - ${escaparHtml(v.marca || "")} ${escaparHtml(v.modelo || "")}</option>`;
+                    }
                 });
+
+                if (contBadges && htmlBadges) {
+                    contBadges.innerHTML = htmlBadges;
+                }
             } else {
+                if (guardarEnCacheHoja) {
+                    vehiculosClienteCache = [];
+                } else {
+                    vehiculosColaCache = [];
+                }
                 selVehiculo.innerHTML = '<option value="">El cliente no tiene vehículos activos...</option>';
             }
         })
@@ -960,6 +999,8 @@ document.getElementById("formulario_inspeccion").addEventListener("submit", func
 
     const idVehiculo = document.getElementById("id_vehiculo").value;
     const idAsesor = document.getElementById("id_empleado").value;
+    const idOrdenPrevia = document.getElementById("id_orden") ? document.getElementById("id_orden").value : "";
+    const idInspCurso = document.getElementById("id_inspeccion") ? document.getElementById("id_inspeccion").value : "";
 
     if (!idVehiculo || !idAsesor) {
         Swal.fire({
@@ -969,6 +1010,15 @@ document.getElementById("formulario_inspeccion").addEventListener("submit", func
             confirmButtonColor: "#1a73e8"
         });
         return;
+    }
+
+    if (!idOrdenPrevia && !idInspCurso) {
+        const vehHoja = vehiculosClienteCache.find(v => String(v.id_vehiculo) === String(idVehiculo));
+        if (vehHoja && Number(vehHoja.id_orden_activa || 0) > 0) {
+            const placaTxt = vehHoja.placa || `#${vehHoja.id_vehiculo}`;
+            Swal.fire("Orden Activa", `El vehículo [${placaTxt}] ya tiene la orden activa ORD-${vehHoja.id_orden_activa} en proceso.`, "warning");
+            return;
+        }
     }
 
     if (!validarSeleccionAsesorUI(idAsesor)) {

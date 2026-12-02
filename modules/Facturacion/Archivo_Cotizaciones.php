@@ -186,9 +186,18 @@ function aprobar_cotizacion($conexion, $id_usuario, $id_sucursal) {
     $conexion->begin_transaction();
     try {
         $stmtCot = $conexion->prepare("SELECT * FROM cotizacion WHERE id_cotizacion = ? LIMIT 1 FOR UPDATE");
-        $stmtCot->bind_param("i", $id_cotizacion);
-        $stmtCot->execute();
-        $cot = $stmtCot->get_result()->fetch_assoc();
+        $resCot = null;
+        try {
+            $stmtCot->bind_param("i", $id_cotizacion);
+            $stmtCot->execute();
+            $resCot = $stmtCot->get_result();
+            $cot = $resCot ? $resCot->fetch_assoc() : null;
+        } finally {
+            if ($resCot instanceof mysqli_result) {
+                $resCot->free();
+            }
+            $stmtCot->close();
+        }
 
         if (!$cot) {
             throw new Exception("Cotización no encontrada.");
@@ -212,6 +221,8 @@ function aprobar_cotizacion($conexion, $id_usuario, $id_sucursal) {
 
         require_once("../../services/Taller/ColaInspeccionService.php");
         $colaService = new ColaInspeccionService($conexion);
+        $colaService->validarSinOrdenActivaVehiculo($id_vehiculo, true);
+
         $cola = $colaService->encolarVehiculo(
             $id_sucursal_cot,
             $id_vehiculo,
@@ -221,8 +232,12 @@ function aprobar_cotizacion($conexion, $id_usuario, $id_sucursal) {
         );
 
         $stmtUpd = $conexion->prepare("UPDATE cotizacion SET estado = 'Aprobada' WHERE id_cotizacion = ?");
-        $stmtUpd->bind_param("i", $id_cotizacion);
-        $stmtUpd->execute();
+        try {
+            $stmtUpd->bind_param("i", $id_cotizacion);
+            $stmtUpd->execute();
+        } finally {
+            $stmtUpd->close();
+        }
 
         $conexion->commit();
         $posTxt = isset($cola['posicion']) ? " (Posición #{$cola['posicion']})" : "";

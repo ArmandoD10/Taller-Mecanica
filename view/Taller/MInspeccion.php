@@ -179,6 +179,7 @@ require("../../header.php");
                         <select class="form-select form-select-sm border-dark" id="id_vehiculo" name="id_vehiculo" required>
                             <option value="">Seleccione un cliente primero...</option>
                         </select>
+                        <div id="badges_vehiculos_activos_hoja" class="mt-1 d-flex flex-wrap gap-1 no-print"></div>
                     </div>
                 </div>
 
@@ -342,6 +343,7 @@ require("../../header.php");
                     <select class="form-select" id="id_vehiculo_cola">
                         <option value="">Seleccione un cliente primero...</option>
                     </select>
+                    <div id="badges_vehiculos_activos_cola" class="mt-2 d-flex flex-wrap gap-1"></div>
                 </div>
                 <div class="mb-1">
                     <label class="form-label fw-bold small">Cotización Asociada <span class="text-muted fw-normal">(Opcional)</span></label>

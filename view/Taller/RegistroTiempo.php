@@ -294,9 +294,10 @@ require("../../header.php");
                         <div class="row">
                             <div class="col-md-4 mb-3">
                                 <label class="fw-bold text-dark">Bahía (Mecánica) <span class="text-danger">*</span></label>
-                                <select class="form-select border-secondary shadow-sm" name="id_bahia" id="id_bahia" required>
-                                    <option value="">Cargando bahías...</option>
+                                <select class="form-select border-secondary shadow-sm" name="id_bahia" id="id_bahia" required disabled>
+                                    <option value="">Seleccione orden y servicio...</option>
                                 </select>
+                                <small class="text-muted d-block mt-1" id="lbl_estado_bahia_manual">Seleccione orden y servicio...</small>
                             </div>
                             <div class="col-md-4 mb-3">
                                 <label class="fw-bold text-dark">Tarifa a Aplicar <span class="text-danger">*</span></label>

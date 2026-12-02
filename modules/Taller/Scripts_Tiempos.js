@@ -1,4 +1,8 @@
 let cacheOrdenes = [];
+let cacheBahias = [];
+let cacheBahiaEspecialidades = {};
+let cacheOcupacionesBahia = {};
+let cacheOcupacionesBahiaDetalle = {};
 let cacheMecanicos = [];
 let cacheMaquinaria = [];
 let cacheRepuestos = [];
@@ -11,6 +15,8 @@ let seleccionAutoActual = null;
 let mecanicosSeleccionados = [];
 let maquinariaSeleccionada = [];
 let motivoAnulacionEdicion = "";
+let idVehiculoOrdenManual = 0;
+let idBahiaPreseleccionadaEdicion = null;
 
 const API_TIEMPOS = "../../modules/Taller/Archivo_Tiempos.php";
 
@@ -34,6 +40,8 @@ document.addEventListener("DOMContentLoaded", () => {
                     : `Sugerido por servicio: <span class="fw-bold text-muted">N/A</span>`;
             }
             renderizarInfoEspecialidadServicio(this.value);
+            actualizarSelectorBahiasManual(idBahiaPreseleccionadaEdicion);
+            idBahiaPreseleccionadaEdicion = null;
             renderizarBadgesMecanicosSeleccionados();
             evaluarBloqueAnulacionEspecialidad();
         });
@@ -133,6 +141,7 @@ function configurarBuscadoresManuales() {
                 listaOrdenes.classList.add("d-none");
                 document.getElementById("info_orden_seleccionada").classList.add("d-none");
                 hiddenOrden.value = "";
+                idVehiculoOrdenManual = 0;
                 cargarServiciosPorOrden("");
                 return;
             }
@@ -162,6 +171,7 @@ function configurarBuscadoresManuales() {
                     li.onclick = () => {
                         txtOrden.value = `ORD-${o.id_orden} - ${o.descripcion || ""}`;
                         hiddenOrden.value = o.id_orden;
+                        idVehiculoOrdenManual = Number(o.id_vehiculo || 0);
                         listaOrdenes.classList.add("d-none");
                         document.getElementById("info_orden_seleccionada").classList.remove("d-none");
                         document.getElementById("lbl_orden_cliente").innerText = o.cliente;
@@ -173,6 +183,7 @@ function configurarBuscadoresManuales() {
             } else {
                 listaOrdenes.innerHTML = `<li class="list-group-item text-muted">No hay órdenes disponibles...</li>`;
                 hiddenOrden.value = "";
+                idVehiculoOrdenManual = 0;
                 document.getElementById("info_orden_seleccionada").classList.add("d-none");
                 cargarServiciosPorOrden("");
             }
@@ -1037,35 +1048,33 @@ function renderizarBotonesControl(a) {
 }
 
 function cargarDependencias() {
-    fetch(`${API_TIEMPOS}?action=cargar_dependencias`)
+    return fetch(`${API_TIEMPOS}?action=cargar_dependencias`)
         .then(res => res.json())
         .then(data => {
             if (!data.success) return;
 
             cacheOrdenes = data.data.ordenes || [];
+            cacheBahias = data.data.bahias || [];
+            cacheBahiaEspecialidades = data.data.bahia_especialidades || {};
+            cacheOcupacionesBahia = data.data.ocupaciones_bahia || {};
+            cacheOcupacionesBahiaDetalle = data.data.ocupaciones_bahia_detalle || {};
             cacheMecanicos = data.data.mecanicos || [];
             cacheMaquinaria = data.data.maquinaria || [];
             cacheRepuestos = data.data.repuestos || [];
             cacheServicioEspecialidades = data.data.servicio_especialidades || {};
 
             const selBahia = document.getElementById("id_bahia");
-            if (selBahia) {
-                let htmlBahia = '<option value="">Seleccione Bahía...</option>';
-                (data.data.bahias || []).forEach(b => {
-                    const bloqueada = Number(b.en_uso) === 1 ? "disabled" : "";
-                    const icono = Number(b.en_uso) === 1 ? "🔴" : "🟢";
-                    htmlBahia += `<option value="${b.id_bahia}" ${bloqueada}>${icono} ${b.descripcion}</option>`;
-                });
-                selBahia.innerHTML = htmlBahia;
-            }
+            actualizarSelectorBahiasManual(selBahia ? selBahia.value : null);
 
             const selPrecio = document.getElementById("id_precio");
             if (selPrecio) {
+                const precioActual = selPrecio.value;
                 let htmlPrecio = '<option value="">Seleccione tarifa...</option>';
                 (data.data.precios || []).forEach(p => {
                     htmlPrecio += `<option value="${p.id_precio}">Tarifa: RD$ ${p.monto}</option>`;
                 });
                 selPrecio.innerHTML = htmlPrecio;
+                if (precioActual) selPrecio.value = precioActual;
             }
 
             renderizarSelectRepuestosPausa("");
@@ -1177,7 +1186,9 @@ function previsualizarRankingAuto(idOrden, idTipoServicio, idTareaCola = 0) {
             let htmlBahia = '<option value="">Automática</option>';
             (d.bahias_disponibles || []).forEach(b => {
                 const selAttr = d.bahia_sugerida && b.id_bahia === d.bahia_sugerida.id_bahia ? "selected" : "";
-                htmlBahia += `<option value="${b.id_bahia}" ${selAttr}>${escaparHtml(b.descripcion)}${b.reutilizada ? " (Actual)" : ""}</option>`;
+                const tipoComp = b.tipo_compatibilidad || "Compatible";
+                const sufijo = b.reutilizada ? ` — [${tipoComp} · Mismo vehículo]` : ` — [${tipoComp}]`;
+                htmlBahia += `<option value="${b.id_bahia}" ${selAttr}>${escaparHtml(b.descripcion)}${escaparHtml(sufijo)}</option>`;
             });
             selBahiaAuto.innerHTML = htmlBahia;
 
@@ -1454,28 +1465,201 @@ function reanudarTrabajo(idTarea) {
     });
 }
 
+function normalizarTextoBasico(str) {
+    return String(str || "")
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .trim();
+}
+
+function actualizarSelectorBahiasManual(idBahiaPreferida = null) {
+    const selBahia = document.getElementById("id_bahia");
+    const lblEstado = document.getElementById("lbl_estado_bahia_manual");
+    if (!selBahia) return;
+
+    const idOrden = Number(document.getElementById("id_orden")?.value || 0);
+    const selServ = document.getElementById("id_tipo_servicio");
+    const idTipoServicio = Number(selServ?.value || 0);
+    const idTareaEdit = Number(document.getElementById("id_tarea")?.value || 0);
+
+    if (!idOrden || !idTipoServicio) {
+        selBahia.innerHTML = '<option value="">Seleccione orden y servicio...</option>';
+        selBahia.disabled = true;
+        if (lblEstado) {
+            lblEstado.innerHTML = "Seleccione orden y servicio para filtrar bahías compatibles.";
+        }
+        return;
+    }
+
+    const ordObj = cacheOrdenes.find(o => Number(o.id_orden) === idOrden);
+    const idVehiculo = Number((ordObj && ordObj.id_vehiculo) ? ordObj.id_vehiculo : idVehiculoOrdenManual || 0);
+
+    const optServ = selServ && selServ.selectedIndex >= 0 ? selServ.options[selServ.selectedIndex] : null;
+    const minutosEstimados = Number(optServ?.getAttribute("data-minutos") || 60);
+
+    const reglasServ = cacheServicioEspecialidades[idTipoServicio] || [];
+    const tieneEspecialidades = reglasServ.length > 0;
+    const idsEspServicio = new Set(reglasServ.map(r => Number(r.id_especialidad)));
+    const esMecanicaGeneral = reglasServ.some(
+        r => Number(r.id_especialidad) === 1 || normalizarTextoBasico(r.nombre) === "mecanica general"
+    );
+    const priorizarExpress = esMecanicaGeneral && minutosEstimados <= 45;
+
+    let idBahiaActivaVehiculo = 0;
+    let descBahiaActivaVehiculo = "";
+    if (idVehiculo > 0) {
+        Object.entries(cacheOcupacionesBahia || {}).forEach(([idBahiaKey, idVehOcup]) => {
+            if (Number(idVehOcup) !== idVehiculo) return;
+            const det = cacheOcupacionesBahiaDetalle ? cacheOcupacionesBahiaDetalle[idBahiaKey] : null;
+            if (det && Array.isArray(det.tareas_ids)) {
+                const otrasTareas = det.tareas_ids.filter(tid => Number(tid) !== idTareaEdit);
+                if (otrasTareas.length === 0) return;
+            }
+            idBahiaActivaVehiculo = Number(idBahiaKey);
+            const bahiaRef = cacheBahias.find(x => Number(x.id_bahia) === idBahiaActivaVehiculo);
+            descBahiaActivaVehiculo = bahiaRef ? bahiaRef.descripcion : `Bahía #${idBahiaActivaVehiculo}`;
+        });
+    }
+
+    const bahiasFiltradas = [];
+    (cacheBahias || []).forEach(b => {
+        const idB = Number(b.id_bahia);
+        if (b.estado_bahia === "Mantenimiento") return;
+
+        let prioridadUso = 1;
+        let tipoCompatibilidad = "Compatible";
+        if (tieneEspecialidades) {
+            const espBahia = cacheBahiaEspecialidades[idB] || cacheBahiaEspecialidades[String(idB)] || [];
+            const coincidencias = espBahia.filter(eb => idsEspServicio.has(Number(eb.id_especialidad)));
+            if (coincidencias.length === 0) return;
+            prioridadUso = Math.min(...coincidencias.map(eb => Number(eb.prioridad_uso || 2)));
+            tipoCompatibilidad = prioridadUso === 1 ? "Dedicada" : "Compatible";
+        }
+
+        const idVehRaw = cacheOcupacionesBahia && cacheOcupacionesBahia[idB] !== undefined
+            ? Number(cacheOcupacionesBahia[idB])
+            : 0;
+        const det = cacheOcupacionesBahiaDetalle ? (cacheOcupacionesBahiaDetalle[idB] || cacheOcupacionesBahiaDetalle[String(idB)]) : null;
+        let idVehEfectivo = idVehRaw;
+        let eraDeTareaEditada = false;
+        if (det && Array.isArray(det.tareas_ids)) {
+            if (idTareaEdit > 0 && det.tareas_ids.some(tid => Number(tid) === idTareaEdit)) {
+                eraDeTareaEditada = true;
+            }
+            const otras = det.tareas_ids.filter(tid => Number(tid) !== idTareaEdit);
+            if (otras.length === 0) {
+                idVehEfectivo = 0;
+            }
+        }
+
+        if (idVehEfectivo > 0 && idVehiculo > 0 && idVehEfectivo !== idVehiculo) {
+            return;
+        }
+        if (idVehEfectivo > 0 && idVehiculo <= 0) {
+            return;
+        }
+        if (idVehEfectivo === 0 && b.estado_bahia && b.estado_bahia !== "Disponible" && !eraDeTareaEditada) {
+            return;
+        }
+        if (idBahiaActivaVehiculo > 0 && idB !== idBahiaActivaVehiculo) {
+            return;
+        }
+
+        const mismoVehiculo = idVehEfectivo > 0 && idVehEfectivo === idVehiculo;
+        const esExpressM6 = /m6|express/i.test(String(b.descripcion || ""));
+
+        bahiasFiltradas.push({
+            id_bahia: idB,
+            descripcion: b.descripcion,
+            prioridad_uso: prioridadUso,
+            tipo_compatibilidad: tipoCompatibilidad,
+            mismo_vehiculo: mismoVehiculo,
+            es_express_m6: esExpressM6
+        });
+    });
+
+    bahiasFiltradas.sort((a, b) => {
+        if (a.mismo_vehiculo !== b.mismo_vehiculo) {
+            return a.mismo_vehiculo ? -1 : 1;
+        }
+        if (priorizarExpress && a.es_express_m6 !== b.es_express_m6) {
+            return a.es_express_m6 ? -1 : 1;
+        }
+        if (a.prioridad_uso !== b.prioridad_uso) {
+            return a.prioridad_uso - b.prioridad_uso;
+        }
+        return a.id_bahia - b.id_bahia;
+    });
+
+    if (bahiasFiltradas.length === 0) {
+        selBahia.disabled = true;
+        if (idBahiaActivaVehiculo > 0) {
+            selBahia.innerHTML = `<option value="">Vehículo ocupa ${escaparHtml(descBahiaActivaVehiculo)} (incompatible)</option>`;
+            if (lblEstado) {
+                lblEstado.innerHTML = `<span class="text-danger fw-semibold"><i class="fas fa-exclamation-triangle me-1"></i>El vehículo ya ocupa ${escaparHtml(descBahiaActivaVehiculo)}; libérela antes de asignar otra bahía.</span>`;
+            }
+        } else {
+            selBahia.innerHTML = '<option value="">Sin bahías compatibles libres...</option>';
+            if (lblEstado) {
+                lblEstado.innerHTML = `<span class="text-danger fw-semibold"><i class="fas fa-exclamation-circle me-1"></i>No hay bahías compatibles libres para esta especialidad.</span>`;
+            }
+        }
+        return;
+    }
+
+    selBahia.disabled = false;
+    let html = '<option value="">Seleccione bahía compatible...</option>';
+    bahiasFiltradas.forEach(b => {
+        const icono = b.mismo_vehiculo ? "🔵" : "🟢";
+        const detalle = b.mismo_vehiculo
+            ? `${b.tipo_compatibilidad} · Mismo vehículo`
+            : b.tipo_compatibilidad;
+        html += `<option value="${b.id_bahia}">${icono} ${escaparHtml(b.descripcion)} — [${escaparHtml(detalle)}]</option>`;
+    });
+    selBahia.innerHTML = html;
+
+    const idPref = idBahiaPreferida ? Number(idBahiaPreferida) : 0;
+    if (idPref > 0 && bahiasFiltradas.some(b => b.id_bahia === idPref)) {
+        selBahia.value = String(idPref);
+    } else if (bahiasFiltradas.length === 1 || bahiasFiltradas[0].mismo_vehiculo) {
+        selBahia.value = String(bahiasFiltradas[0].id_bahia);
+    }
+
+    if (lblEstado) {
+        if (bahiasFiltradas[0].mismo_vehiculo) {
+            lblEstado.innerHTML = `<span class="text-primary fw-semibold"><i class="fas fa-car-side me-1"></i>Reutilizando bahía actual del vehículo (${escaparHtml(bahiasFiltradas[0].tipo_compatibilidad)}).</span>`;
+        } else {
+            lblEstado.innerHTML = `<span class="text-success"><i class="fas fa-check-circle me-1"></i>${bahiasFiltradas.length} bahía(s) compatible(s) disponible(s).</span>`;
+        }
+    }
+}
+
 function cargarServiciosPorOrden(idOrden, idServicioPreseleccionado = null, idTareaEdit = 0) {
     const selServicio = document.getElementById("id_tipo_servicio");
     if (!idOrden) {
-        selServicio.innerHTML = '<option value="" data-precio="">Seleccione primero una orden válida...</option>';
+        selServicio.innerHTML = '<option value="" data-precio="" data-minutos="">Seleccione primero una orden válida...</option>';
         selServicio.disabled = true;
         document.getElementById("lbl_precio_sugerido").innerHTML = `Sugerido por servicio: <span class="fw-bold text-muted">RD$ 0.00</span>`;
         renderizarInfoEspecialidadServicio("");
+        actualizarSelectorBahiasManual(null);
         evaluarBloqueAnulacionEspecialidad();
         return;
     }
 
-    selServicio.innerHTML = '<option value="" data-precio="">Cargando servicios disponibles...</option>';
+    selServicio.innerHTML = '<option value="" data-precio="" data-minutos="">Cargando servicios disponibles...</option>';
     selServicio.disabled = true;
+    actualizarSelectorBahiasManual(null);
 
     fetch(`${API_TIEMPOS}?action=cargar_servicios_orden&id_orden=${idOrden}&id_tarea=${idTareaEdit}`)
         .then(res => res.json())
         .then(data => {
             selServicio.innerHTML = "";
             if (data.success && data.data.length > 0) {
-                selServicio.innerHTML = '<option value="" data-precio="">Seleccione servicio de la lista...</option>';
+                selServicio.innerHTML = '<option value="" data-precio="" data-minutos="">Seleccione servicio de la lista...</option>';
                 data.data.forEach(s => {
-                    selServicio.innerHTML += `<option value="${s.id_tipo_servicio}" data-precio="${s.precio}">${s.nombre_servicio}</option>`;
+                    const minEst = s.minutos_estimados || 30;
+                    selServicio.innerHTML += `<option value="${s.id_tipo_servicio}" data-precio="${s.precio}" data-minutos="${minEst}">${escaparHtml(s.nombre_servicio)}</option>`;
                 });
                 selServicio.disabled = false;
 
@@ -1484,13 +1668,15 @@ function cargarServiciosPorOrden(idOrden, idServicioPreseleccionado = null, idTa
                     selServicio.dispatchEvent(new Event("change"));
                 } else {
                     renderizarInfoEspecialidadServicio("");
+                    actualizarSelectorBahiasManual(null);
                     evaluarBloqueAnulacionEspecialidad();
                 }
             } else {
-                selServicio.innerHTML = '<option value="" data-precio="">Todos los servicios ya fueron asignados</option>';
+                selServicio.innerHTML = '<option value="" data-precio="" data-minutos="">Todos los servicios ya fueron asignados</option>';
                 selServicio.disabled = true;
                 document.getElementById("lbl_precio_sugerido").innerHTML = `Sugerido por servicio: <span class="fw-bold text-muted">N/A</span>`;
                 renderizarInfoEspecialidadServicio("");
+                actualizarSelectorBahiasManual(null);
                 evaluarBloqueAnulacionEspecialidad();
             }
         });
@@ -1758,6 +1944,8 @@ function nuevaAsignacion() {
     document.getElementById("info_orden_seleccionada").classList.add("d-none");
     document.getElementById("lbl_precio_sugerido").innerHTML = `Sugerido por servicio: <span class="fw-bold text-muted">RD$ 0.00</span>`;
 
+    idVehiculoOrdenManual = 0;
+    idBahiaPreseleccionadaEdicion = null;
     mecanicosSeleccionados = [];
     motivoAnulacionEdicion = "";
     document.getElementById("contenedor_mecanicos").innerHTML = '<p class="text-muted small m-0" id="msg_sin_mecanicos">No hay mecánicos seleccionados.</p>';
@@ -1766,9 +1954,10 @@ function nuevaAsignacion() {
     document.getElementById("contenedor_maquinaria").innerHTML = '<p class="text-muted small m-0" id="msg_sin_maquinaria">Ninguna asignada.</p>';
 
     const selServicio = document.getElementById("id_tipo_servicio");
-    selServicio.innerHTML = '<option value="" data-precio="">Seleccione primero una orden válida...</option>';
+    selServicio.innerHTML = '<option value="" data-precio="" data-minutos="">Seleccione primero una orden válida...</option>';
     selServicio.disabled = true;
     renderizarInfoEspecialidadServicio("");
+    actualizarSelectorBahiasManual(null);
     evaluarBloqueAnulacionEspecialidad();
 
     const now = new Date();
@@ -1777,6 +1966,7 @@ function nuevaAsignacion() {
     document.getElementById("hora_prog").value =
         `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
 
+    cargarDependencias();
     abrirModalUI("modalAsignacion");
 }
 
@@ -1784,9 +1974,11 @@ function editarAsignacion(id) {
     document.getElementById("tituloModalAsignacion").innerHTML = "Editar Asignación Manual";
     document.getElementById("btnGuardarAsig").innerHTML = '<i class="fas fa-sync me-2"></i>Guardar Cambios';
 
-    fetch(`${API_TIEMPOS}?action=obtener_asignacion&id=${id}`)
-        .then(res => res.json())
-        .then(data => {
+    Promise.all([
+        cargarDependencias(),
+        fetch(`${API_TIEMPOS}?action=obtener_asignacion&id=${id}`).then(res => res.json())
+    ])
+        .then(([, data]) => {
             if (!data.success) {
                 Swal.fire("Error", data.message, "error");
                 return;
@@ -1799,6 +1991,9 @@ function editarAsignacion(id) {
             document.getElementById("txt_buscar_orden").disabled = true;
 
             const ordCache = cacheOrdenes.find(o => Number(o.id_orden) === Number(d.id_orden));
+            idVehiculoOrdenManual = Number(d.id_vehiculo || (ordCache ? ordCache.id_vehiculo : 0) || 0);
+            idBahiaPreseleccionadaEdicion = d.id_bahia || null;
+
             if (ordCache) {
                 document.getElementById("info_orden_seleccionada").classList.remove("d-none");
                 document.getElementById("lbl_orden_cliente").innerText = ordCache.cliente;
@@ -1815,16 +2010,8 @@ function editarAsignacion(id) {
                 agregarMecanicoVisual(idEmp);
             });
 
+            actualizarSelectorBahiasManual(d.id_bahia || null);
             cargarServiciosPorOrden(d.id_orden, d.id_tipo_servicio, d.id_tarea);
-
-            const selBahia = document.getElementById("id_bahia");
-            if (d.id_bahia) {
-                const optB = selBahia.querySelector(`option[value="${d.id_bahia}"]`);
-                if (optB) optB.disabled = false;
-                selBahia.value = d.id_bahia;
-            } else {
-                selBahia.value = "";
-            }
 
             document.getElementById("id_precio").value = d.id_precio || "";
             document.getElementById("fecha_asignacion").value = d.fecha_asignacion;

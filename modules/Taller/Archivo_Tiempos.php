@@ -76,9 +76,13 @@ function dbFetchAll(mysqli $conexion, string $sql, string $types = '', array $pa
         if (!$res) {
             return [];
         }
-        $rows = $res->fetch_all(MYSQLI_ASSOC);
-        $res->free();
-        return $rows;
+        try {
+            return $res->fetch_all(MYSQLI_ASSOC);
+        } finally {
+            if ($res instanceof mysqli_result) {
+                $res->free();
+            }
+        }
     }
 
     $stmt = $conexion->prepare($sql);
@@ -411,6 +415,7 @@ function cargar_dependencias(mysqli $conexion, int $idSucursal): void
         $data = [];
 
         $sqlOrdenes = "SELECT DISTINCT o.id_orden, o.descripcion,
+                              i.id_vehiculo, v.placa,
                               (SELECT e.nombre FROM orden_estado oe INNER JOIN estado e ON oe.id_estado = e.id_estado
                                WHERE oe.id_orden = o.id_orden ORDER BY oe.sec_orden_estado DESC LIMIT 1) AS ultimo_estado,
                               IF(per.tipo_persona = 'Juridica', per.nombre, CONCAT(per.nombre, ' ', IFNULL(per.apellido_p, ''))) AS cliente,
@@ -422,13 +427,13 @@ function cargar_dependencias(mysqli $conexion, int $idSucursal): void
                        LEFT JOIN marca mar ON v.id_marca = mar.id_marca
                        INNER JOIN cliente c ON v.id_cliente = c.id_cliente
                        INNER JOIN persona per ON c.id_persona = per.id_persona
-                       WHERE o.estado != 'eliminado'
+                       WHERE o.estado = 'activo'
                          AND o.id_sucursal = ?
                        HAVING IFNULL(ultimo_estado, '') NOT IN ('Control Calidad', 'Listo', 'Entregado')
                        ORDER BY o.id_orden DESC";
         $data['ordenes'] = dbFetchAll($conexion, $sqlOrdenes, "i", [$idSucursal]);
 
-        $sqlBahias = "SELECT b.id_bahia, b.descripcion,
+        $sqlBahias = "SELECT b.id_bahia, b.descripcion, b.estado_bahia,
                              (CASE WHEN b.estado_bahia != 'Disponible' OR EXISTS (
                                  SELECT 1
                                  FROM tarea t
@@ -444,6 +449,68 @@ function cargar_dependencias(mysqli $conexion, int $idSucursal): void
                         AND d.estado = 'activo'
                       ORDER BY b.id_bahia ASC";
         $data['bahias'] = dbFetchAll($conexion, $sqlBahias, "i", [$idSucursal]);
+
+        $bahiaEspecialidades = [];
+        $rowsBahiaEsp = dbFetchAll(
+            $conexion,
+            "SELECT be.id_bahia, be.id_especialidad, esp.nombre, be.prioridad_uso
+             FROM bahia_especialidad be
+             INNER JOIN bahia b ON be.id_bahia = b.id_bahia
+             INNER JOIN especialidad esp ON be.id_especialidad = esp.id_especialidad
+             WHERE be.estado = 'activo'
+               AND b.estado = 'activo'
+               AND b.id_sucursal = ?
+               AND esp.estado = 'activo'
+             ORDER BY be.prioridad_uso ASC, esp.nombre ASC",
+            "i",
+            [$idSucursal]
+        );
+        foreach ($rowsBahiaEsp as $rbe) {
+            $idB = (int)$rbe['id_bahia'];
+            $prioUso = (int)$rbe['prioridad_uso'];
+            $bahiaEspecialidades[$idB][] = [
+                'id_especialidad' => (int)$rbe['id_especialidad'],
+                'nombre' => $rbe['nombre'],
+                'prioridad_uso' => $prioUso,
+                'tipo' => $prioUso === 1 ? 'Dedicada' : 'Compatible',
+            ];
+        }
+        $data['bahia_especialidades'] = (object)$bahiaEspecialidades;
+
+        $ocupacionesBahia = [];
+        $ocupacionesBahiaDetalle = [];
+        $rowsOcup = dbFetchAll(
+            $conexion,
+            "SELECT t.id_bahia, t.id_tarea, i.id_vehiculo, v.placa, os.id_orden
+             FROM tarea t
+             INNER JOIN orden_servicio os ON os.id_orden_servicio = t.id_orden_servicio
+             INNER JOIN orden o ON o.id_orden = os.id_orden
+             INNER JOIN inspeccion i ON i.id_inspeccion = o.id_inspeccion
+             INNER JOIN vehiculo v ON v.sec_vehiculo = i.id_vehiculo
+             WHERE t.estado = 'activo'
+               AND t.id_bahia IS NOT NULL
+               AND o.id_sucursal = ?
+               AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+             ORDER BY t.id_tarea ASC",
+            "i",
+            [$idSucursal]
+        );
+        foreach ($rowsOcup as $ro) {
+            $idB = (int)$ro['id_bahia'];
+            $idV = (int)$ro['id_vehiculo'];
+            $ocupacionesBahia[$idB] = $idV;
+            if (!isset($ocupacionesBahiaDetalle[$idB])) {
+                $ocupacionesBahiaDetalle[$idB] = [
+                    'id_vehiculo' => $idV,
+                    'placa' => $ro['placa'],
+                    'id_orden' => (int)$ro['id_orden'],
+                    'tareas_ids' => [],
+                ];
+            }
+            $ocupacionesBahiaDetalle[$idB]['tareas_ids'][] = (int)$ro['id_tarea'];
+        }
+        $data['ocupaciones_bahia'] = (object)$ocupacionesBahia;
+        $data['ocupaciones_bahia_detalle'] = (object)$ocupacionesBahiaDetalle;
 
         $sqlMaq = "SELECT m.id_maquinaria, m.nombre,
                           (CASE WHEN EXISTS (
@@ -563,13 +630,15 @@ function cargar_servicios_orden(mysqli $conexion): void
     $esDevuelta = ($pasoPorCC && in_array($estadoOrden, ['Reparación', 'Diagnóstico', 'En Proceso'], true));
 
     if ($esDevuelta) {
-        $sql = "SELECT os.id_orden_servicio, os.id_tipo_servicio, ts.nombre AS nombre_servicio, ts.precio, ts.tiempo_estimado
+        $sql = "SELECT os.id_orden_servicio, os.id_tipo_servicio, ts.nombre AS nombre_servicio, ts.precio, ts.tiempo_estimado,
+                       GREATEST(1, CEIL(TIME_TO_SEC(IFNULL(ts.tiempo_estimado, '00:30:00')) / 60)) AS minutos_estimados
                 FROM orden_servicio os
                 INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
                 WHERE os.id_orden = ? AND os.estado = 'activo'";
         $rows = dbFetchAll($conexion, $sql, "i", [$id]);
     } else {
-        $sql = "SELECT os.id_orden_servicio, os.id_tipo_servicio, ts.nombre AS nombre_servicio, ts.precio, ts.tiempo_estimado
+        $sql = "SELECT os.id_orden_servicio, os.id_tipo_servicio, ts.nombre AS nombre_servicio, ts.precio, ts.tiempo_estimado,
+                       GREATEST(1, CEIL(TIME_TO_SEC(IFNULL(ts.tiempo_estimado, '00:30:00')) / 60)) AS minutos_estimados
                 FROM orden_servicio os
                 INNER JOIN tipo_servicio ts ON os.id_tipo_servicio = ts.id_tipo_servicio
                 WHERE os.id_orden = ?
@@ -594,13 +663,17 @@ function obtener_asignacion(mysqli $conexion): void
     $sql = "SELECT t.id_tarea,
                    os.id_orden,
                    os.id_tipo_servicio,
+                   i.id_vehiculo,
                    t.motivo_anulacion,
+                   t.estado_tarea,
                    DATE(t.fecha_asignacion) AS fecha_asignacion,
                    DATE_FORMAT(t.fecha_asignacion, '%H:%i') AS hora_prog,
-                   COALESCE(t.id_bahia, tal.id_bahia) AS id_bahia,
+                   t.id_bahia,
                    tal.id_precio
             FROM tarea t
             INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
+            INNER JOIN orden o ON os.id_orden = o.id_orden
+            LEFT JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
             LEFT JOIN taller tal ON tal.id_orden = os.id_orden AND tal.estado = 'activo'
             WHERE t.id_tarea = ?
             LIMIT 1";
@@ -654,19 +727,74 @@ function guardar_asignacion(mysqli $conexion, int $usuario, int $idSucursal): vo
         return;
     }
 
-    $bahiaOk = dbFetchOne(
+    $ordenRow = dbFetchOne(
         $conexion,
-        "SELECT b.id_bahia
-         FROM bahia b
-         INNER JOIN departamento d ON b.id_departamento = d.id_departamento
-         WHERE b.id_bahia = ? AND d.nombre = 'Mecánica' AND d.estado = 'activo' AND b.estado = 'activo'
+        "SELECT o.id_orden, o.id_sucursal, o.estado, i.id_vehiculo,
+                IFNULL(NULLIF(TRIM(v.placa), ''), CONCAT('#', v.sec_vehiculo)) AS placa
+         FROM orden o
+         INNER JOIN inspeccion i ON o.id_inspeccion = i.id_inspeccion
+         INNER JOIN vehiculo v ON i.id_vehiculo = v.sec_vehiculo
+         WHERE o.id_orden = ? AND o.estado = 'activo'
          LIMIT 1",
         "i",
-        [$idBahia]
+        [$idOrden]
+    );
+    if (!$ordenRow || (int)$ordenRow['id_sucursal'] !== $idSucursal) {
+        echo json_encode(['success' => false, 'message' => 'La orden seleccionada no está activa en esta sucursal.']);
+        return;
+    }
+    $idVehiculoOrden = (int)$ordenRow['id_vehiculo'];
+    $placaOrden = $ordenRow['placa'];
+
+    $bahiaOk = dbFetchOne(
+        $conexion,
+        "SELECT b.id_bahia, b.descripcion, b.estado_bahia
+         FROM bahia b
+         INNER JOIN departamento d ON b.id_departamento = d.id_departamento
+         WHERE b.id_bahia = ?
+           AND b.id_sucursal = ?
+           AND d.nombre = 'Mecánica'
+           AND d.estado = 'activo'
+           AND b.estado = 'activo'
+         LIMIT 1",
+        "ii",
+        [$idBahia, $idSucursal]
     );
     if (!$bahiaOk) {
-        echo json_encode(['success' => false, 'message' => 'La bahía seleccionada no pertenece al departamento de Mecánica.']);
+        echo json_encode(['success' => false, 'message' => 'La bahía seleccionada no pertenece al departamento de Mecánica de esta sucursal.']);
         return;
+    }
+    if ($bahiaOk['estado_bahia'] === 'Mantenimiento') {
+        echo json_encode(['success' => false, 'message' => 'La bahía seleccionada se encuentra en Mantenimiento.']);
+        return;
+    }
+
+    $tieneEspServ = dbFetchOne(
+        $conexion,
+        "SELECT 1 FROM servicio_especialidad WHERE id_tipo_servicio = ? LIMIT 1",
+        "i",
+        [$idTipoServ]
+    );
+    if ($tieneEspServ) {
+        $bahiaCompatible = dbFetchOne(
+            $conexion,
+            "SELECT be.prioridad_uso
+             FROM bahia_especialidad be
+             INNER JOIN servicio_especialidad se ON se.id_especialidad = be.id_especialidad
+             WHERE be.id_bahia = ?
+               AND be.estado = 'activo'
+               AND se.id_tipo_servicio = ?
+             LIMIT 1",
+            "ii",
+            [$idBahia, $idTipoServ]
+        );
+        if (!$bahiaCompatible) {
+            echo json_encode([
+                'success' => false,
+                'message' => "La bahía seleccionada ({$bahiaOk['descripcion']}) no es compatible con la especialidad requerida por este servicio.",
+            ]);
+            return;
+        }
     }
 
     $rowOS = dbFetchOne(
@@ -736,21 +864,54 @@ function guardar_asignacion(mysqli $conexion, int $usuario, int $idSucursal): vo
         }
     }
 
-    $bahiaOc = dbFetchOne(
+    $bahiaOcOtroVeh = dbFetchOne(
         $conexion,
-        "SELECT 1
-         FROM tarea t
-         INNER JOIN orden_servicio os ON t.id_orden_servicio = os.id_orden_servicio
-         WHERE t.id_bahia = ?
-           AND os.id_orden != ?
-           AND t.estado = 'activo'
-           AND t.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+        "SELECT os2.id_orden, IFNULL(NULLIF(TRIM(v2.placa), ''), CONCAT('#', v2.sec_vehiculo)) AS placa
+         FROM tarea t2
+         INNER JOIN orden_servicio os2 ON t2.id_orden_servicio = os2.id_orden_servicio
+         INNER JOIN orden o2 ON os2.id_orden = o2.id_orden
+         LEFT JOIN inspeccion i2 ON o2.id_inspeccion = i2.id_inspeccion
+         LEFT JOIN vehiculo v2 ON i2.id_vehiculo = v2.sec_vehiculo
+         WHERE t2.id_bahia = ?
+           AND t2.id_tarea != ?
+           AND t2.estado = 'activo'
+           AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+           AND (i2.id_vehiculo IS NULL OR i2.id_vehiculo != ?)
          LIMIT 1",
-        "ii",
-        [$idBahia, $idOrden]
+        "iii",
+        [$idBahia, $idTarea, $idVehiculoOrden]
     );
-    if ($bahiaOc) {
-        echo json_encode(['success' => false, 'message' => 'La bahía seleccionada ya está ocupada por otra orden activa.']);
+    if ($bahiaOcOtroVeh) {
+        echo json_encode([
+            'success' => false,
+            'message' => "La bahía seleccionada ({$bahiaOk['descripcion']}) ya está ocupada por otro vehículo [{$bahiaOcOtroVeh['placa']}] (ORD-{$bahiaOcOtroVeh['id_orden']}).",
+        ]);
+        return;
+    }
+
+    $mismoVehEnOtraBahia = dbFetchOne(
+        $conexion,
+        "SELECT b2.descripcion
+         FROM tarea t2
+         INNER JOIN orden_servicio os2 ON t2.id_orden_servicio = os2.id_orden_servicio
+         INNER JOIN orden o2 ON os2.id_orden = o2.id_orden
+         INNER JOIN inspeccion i2 ON o2.id_inspeccion = i2.id_inspeccion
+         INNER JOIN bahia b2 ON t2.id_bahia = b2.id_bahia
+         WHERE t2.estado = 'activo'
+           AND t2.id_tarea != ?
+           AND i2.id_vehiculo = ?
+           AND t2.id_bahia IS NOT NULL
+           AND t2.id_bahia != ?
+           AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+         LIMIT 1",
+        "iii",
+        [$idTarea, $idVehiculoOrden, $idBahia]
+    );
+    if ($mismoVehEnOtraBahia) {
+        echo json_encode([
+            'success' => false,
+            'message' => "El vehículo [{$placaOrden}] ya ocupa otra bahía activa ({$mismoVehEnOtraBahia['descripcion']}); debe liberarla antes de asignarle una bahía diferente.",
+        ]);
         return;
     }
 
@@ -931,12 +1092,76 @@ function guardar_asignacion(mysqli $conexion, int $usuario, int $idSucursal): vo
     try {
         $bahiaLock = dbFetchOne(
             $conexion,
-            "SELECT id_bahia FROM bahia WHERE id_bahia = ? AND estado = 'activo' FOR UPDATE",
-            "i",
-            [$idBahia]
+            "SELECT id_bahia, descripcion, estado_bahia
+             FROM bahia
+             WHERE id_bahia = ? AND id_sucursal = ? AND estado = 'activo' AND estado_bahia != 'Mantenimiento'
+             LIMIT 1
+             FOR UPDATE",
+            "ii",
+            [$idBahia, $idSucursal]
         );
         if (!$bahiaLock) {
             throw new Exception("La bahía seleccionada dejó de estar disponible.");
+        }
+
+        if ($tieneEspServ) {
+            $compLock = dbFetchOne(
+                $conexion,
+                "SELECT 1
+                 FROM bahia_especialidad be
+                 INNER JOIN servicio_especialidad se ON se.id_especialidad = be.id_especialidad
+                 WHERE be.id_bahia = ? AND be.estado = 'activo' AND se.id_tipo_servicio = ?
+                 LIMIT 1",
+                "ii",
+                [$idBahia, $idTipoServ]
+            );
+            if (!$compLock) {
+                throw new Exception("La bahía seleccionada ({$bahiaLock['descripcion']}) no es compatible con la especialidad del servicio.");
+            }
+        }
+
+        $otroVehLock = dbFetchOne(
+            $conexion,
+            "SELECT os2.id_orden
+             FROM tarea t2
+             INNER JOIN orden_servicio os2 ON t2.id_orden_servicio = os2.id_orden_servicio
+             INNER JOIN orden o2 ON os2.id_orden = o2.id_orden
+             LEFT JOIN inspeccion i2 ON o2.id_inspeccion = i2.id_inspeccion
+             WHERE t2.id_bahia = ?
+               AND t2.id_tarea != ?
+               AND t2.estado = 'activo'
+               AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+               AND (i2.id_vehiculo IS NULL OR i2.id_vehiculo != ?)
+             LIMIT 1
+             FOR UPDATE",
+            "iii",
+            [$idBahia, $idTarea, $idVehiculoOrden]
+        );
+        if ($otroVehLock) {
+            throw new Exception("La bahía seleccionada ya está ocupada por otro vehículo activo.");
+        }
+
+        $otraBahiaVehLock = dbFetchOne(
+            $conexion,
+            "SELECT b2.descripcion
+             FROM tarea t2
+             INNER JOIN orden_servicio os2 ON t2.id_orden_servicio = os2.id_orden_servicio
+             INNER JOIN orden o2 ON os2.id_orden = o2.id_orden
+             INNER JOIN inspeccion i2 ON o2.id_inspeccion = i2.id_inspeccion
+             INNER JOIN bahia b2 ON t2.id_bahia = b2.id_bahia
+             WHERE t2.estado = 'activo'
+               AND t2.id_tarea != ?
+               AND i2.id_vehiculo = ?
+               AND t2.id_bahia IS NOT NULL
+               AND t2.id_bahia != ?
+               AND t2.estado_tarea IN ('Pendiente', 'En Curso', 'Pausado_Corta', 'Pausado_Prolongada', 'Listo_Reanudar')
+             LIMIT 1
+             FOR UPDATE",
+            "iii",
+            [$idTarea, $idVehiculoOrden, $idBahia]
+        );
+        if ($otraBahiaVehLock) {
+            throw new Exception("El vehículo [{$placaOrden}] ya ocupa otra bahía activa ({$otraBahiaVehLock['descripcion']}); debe liberarla primero.");
         }
 
         $rowMonto = dbFetchOne($conexion, "SELECT monto FROM precio WHERE id_precio = ? LIMIT 1", "i", [$idPrecio]);
@@ -1365,24 +1590,19 @@ function eliminar_asignacion(mysqli $conexion, int $idSucursal, int $idUsuario):
         return;
     }
 
-    $conexion->begin_transaction();
     try {
-        $rowInfo = dbFetchOne($conexion, "SELECT id_bahia FROM tarea WHERE id_tarea = ? LIMIT 1 FOR UPDATE", "i", [$idTarea]);
-        $idBahia = !empty($rowInfo['id_bahia']) ? (int)$rowInfo['id_bahia'] : 0;
-
-        dbExec($conexion, "UPDATE tarea SET estado = 'eliminado', estado_tarea = 'Cancelado', id_bahia = NULL WHERE id_tarea = ?", "i", [$idTarea]);
-        dbExec($conexion, "UPDATE cola_trabajo SET estado_cola = 'Cancelada' WHERE id_tarea = ? AND estado_cola = 'Esperando'", "i", [$idTarea]);
-
         $motor = new MotorAsignacionService($conexion);
-        if ($idBahia > 0) {
-            $motor->liberarBahiaSiSinTareasActivas($idBahia);
+        $res = $motor->cancelarTarea($idTarea, $idUsuario, $idSucursal, true);
+        $msg = 'Tarea cancelada correctamente.';
+        if (!empty($res['cola_asignada'])) {
+            $msg .= ' Se despacharon automáticamente ' . count($res['cola_asignada']) . ' tarea(s) en cola.';
         }
-        $motor->procesarColaSucursal($idSucursal, $idUsuario, false);
-
-        $conexion->commit();
-        echo json_encode(['success' => true, 'message' => 'Tarea cancelada correctamente.']);
+        echo json_encode([
+            'success' => true,
+            'message' => $msg,
+            'data' => $res,
+        ]);
     } catch (Throwable $e) {
-        $conexion->rollback();
         echo json_encode(['success' => false, 'message' => $e->getMessage()]);
     }
 }

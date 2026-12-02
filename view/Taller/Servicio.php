@@ -280,5 +280,5 @@ require("../../header.php");
 
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-<script src="/Taller/Taller-Mecanica/modules/Taller/Scripts_Orden.js"></script>
+<script src="/Taller/Taller-Mecanica/modules/Taller/Scripts_Orden.js?v=<?php echo filemtime(__DIR__ . '/../../modules/Taller/Scripts_Orden.js'); ?>"></script>
 

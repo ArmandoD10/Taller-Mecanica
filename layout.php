@@ -142,6 +142,9 @@ $modulos = $_SESSION['modulos'] ?? [];
                     <a href="/Taller/Taller-Mecanica/view/Taller/MBahia.php">Gestión de Bahías</a>
                     <a href="/Taller/Taller-Mecanica/view/Taller/MMaquinaria.php">Gestión de Recursos</a>
                     <a href="/Taller/Taller-Mecanica/view/Taller/RegistroTiempo.php">Tiempos y Asignacion</a>
+                    <?php if ((int)($_SESSION['id_nivel'] ?? 0) === 1) : ?>
+                    <a href="/Taller/Taller-Mecanica/view/Taller/ConfigMotor.php">Configuración Motor</a>
+                    <?php endif; ?>
                     <a href="/Taller/Taller-Mecanica/view/Taller/EntregaServicio.php">Entrega de Servicios</a>
                     <?php if (in_array("Seguridad", $modulos)) : ?>
                     <a href="/Taller/Taller-Mecanica/view/Taller/MPoliticaGarantia.php">Politicas de Garantia</a>
